@@ -1,0 +1,55 @@
+# Reconcile the real statements sitting in a Google Drive folder.
+#
+# This workflow is deliberately NOT on a schedule in this repository, because
+# this repository is public:
+#
+#   * an Actions log is readable by anyone who can read the repo, and
+#   * a build artifact on a public repo is downloadable by anyone.
+#
+# The report therefore goes to Drive and nowhere else: no Pages deploy, no
+# artifact upload, and `output/` is git-ignored so nothing is committed. Even so,
+# the intended home for a scheduled real run is a PRIVATE copy of this
+# repository, where the `schedule` block below can be uncommented safely.
+#
+# The public weekly.yml is the portfolio demo and runs on the sample CSVs only.
+
+name: reconcile from Drive
+
+on:
+  workflow_dispatch:
+  # Uncomment in a private copy only.
+  # schedule:
+  #   - cron: "0 1 * * 0"   # Sundays, 01:00 UTC (09:00 Malaysia)
+
+permissions:
+  contents: read
+
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      # The tests gate the real run exactly as they gate the demo. A broken
+      # matcher should fail the build, not file a wrong report.
+      - run: pytest -q
+
+      - name: Reconcile
+        env:
+          GDRIVE_SA_JSON: ${{ secrets.GDRIVE_SA_JSON }}
+          GDRIVE_INBOX_FOLDER_ID: ${{ secrets.GDRIVE_INBOX_FOLDER_ID }}
+          GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+          TNG_PDF_PASSWORD: ${{ secrets.TNG_PDF_PASSWORD }}
+          BANK_PDF_PASSWORD: ${{ secrets.BANK_PDF_PASSWORD }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ACCOUNT_HOLDER_NAME: ${{ secrets.ACCOUNT_HOLDER_NAME }}
+        run: python -m reconbot.cli --from-drive --no-ledger --out output
+
+      # No artifact upload and no Pages deploy on purpose. See the note above.

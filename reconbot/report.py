@@ -94,6 +94,22 @@ def _spend_by_category(txns: list[Txn]) -> list[tuple[str, Decimal]]:
     return sorted(totals.items(), key=lambda kv: kv[1], reverse=True)
 
 
+def _unparsed_warning(count: int) -> str:
+    """Say it in the report, not only in the log.
+
+    An unparsed row is a transaction missing from every figure above it. Leaving
+    that in console output means the weekly reader never sees it, and the report
+    quietly understates the month.
+    """
+    if not count:
+        return ""
+    return (
+        f'<p class="HIGH"><strong>{count} rows could not be parsed and are not '
+        f"included in any total above.</strong> The figures on this page are "
+        f"incomplete until those rows are read.</p>"
+    )
+
+
 def write_html(
     path: Path,
     statement: list[Txn],
@@ -105,6 +121,8 @@ def write_html(
     usage: dict,
     ai_summary: str = "",
     has_ledger: bool = True,
+    unparsed_count: int = 0,
+    real_data: bool = False,
 ) -> None:
     own_spend = sum((abs(t.amount) for t in statement if t.is_spend), Decimal("0.00"))
     not_spend = sum(
@@ -214,9 +232,11 @@ UNCLASSIFIED rather than a guess.</p>
 <p>{internal_count} internal rows (reloads, cash in/out, interest) and
 {duplicate_count} rows repeated across overlapping exports. Without this every
 total is wrong and the exception list fills with phantoms.</p>
+{_unparsed_warning(unparsed_count)}
 
 <footer>{cost_line}<br>
-Fake data. No real statements, balances or account numbers.</footer>
+{"Real statement data." if real_data else
+ "Fake data. No real statements, balances or account numbers."}</footer>
 </body></html>
 """
     path.write_text(html, encoding="utf-8")

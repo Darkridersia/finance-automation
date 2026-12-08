@@ -1,6 +1,11 @@
 anthropic>=0.40
 pytest>=8.0
 
+# PDF statement ingest (reconbot/sources). cryptography is what pypdf needs to
+# open an AES-encrypted PDF, which is what a password-protected export is.
+pypdf>=5.0
+cryptography>=42.0
+
 # Drive upload only (reconbot/upload.py). Everything else is the standard library.
 google-api-python-client>=2.100
 google-auth>=2.30

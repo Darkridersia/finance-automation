@@ -1,0 +1,184 @@
+"""Parse an e-wallet "Transaction History" PDF.
+
+The export is a table flattened into text, so the column boundaries are gone.
+What survives is the field ORDER, which the parser relies on instead:
+
+    Date · Status · Transaction Type · Reference · Description · Details · Amount · Balance
+
+Two properties of this export shape the whole module.
+
+**Rows begin with a date and nothing else does.** That makes a lookahead on the
+date pattern the only reliable row splitter; blank lines and page breaks fall
+wherever the renderer put them.
+
+**The renderer breaks long type names mid-word**, so `CARDISSUANCE_PAYMENT`
+arrives as `CARDISSUANCE_ PAYMENT` and `DUITNOW_RECEIVEFROM` as
+`DUITNOW_RECEI VEFROM`. Type matching therefore strips whitespace and
+underscores from both sides of the comparison rather than trying to guess where
+the breaks will land.
+
+A row that does not parse is returned in the `unparsed` list, never dropped.
+"""
+
+import re
+from datetime import datetime
+
+from ..models import Txn, money
+
+#: Rows start with d/m/yyyy. Used as a lookahead so the date stays on its row.
+ROW_START = re.compile(r"(?=\b\d{1,2}/\d{1,2}/\d{4}\b)")
+
+_DATE = re.compile(r"\b(\d{1,2}/\d{1,2}/\d{4})\b")
+
+#: `- RM 58.33`, `+RM1,234.50`, `RM58.33`. The sign is optional: some rows carry
+#: the direction only in the transaction type.
+_MONEY = re.compile(r"(?P<sign>[-+])?\s*RM\s*(?P<value>\d[\d,]*\.\d{2})")
+
+_STATUS = re.compile(r"\b(Successful|Success|Failed|Pending|Reversed)\b", re.I)
+
+#: A reference is a long unbroken run of digits and letters. Short runs are part
+#: of merchant names, so the length floor matters.
+_REFERENCE = re.compile(r"\b[A-Z0-9]{12,}\b")
+
+#: Every transaction type the export is known to emit, longest first so that
+#: "DuitNow QR TNGD" wins over "DuitNow QR".
+TYPES = (
+    "Quick Reload Payment (via GO+ Balance)",
+    "Quick Reload Payment",
+    "CARDISSUANCE_PAYMENT",
+    "DUITNOW_RECEIVEFROM",
+    "DUITNOW_TRANSFERTO",
+    "DuitNow QR TNGD",
+    "DuitNow QR",
+    "Transfer to Wallet",
+    "Receive from Wallet",
+    "GO+ Daily Earnings",
+    "eWallet Cash Out",
+    "GO+ Cash In",
+    "Cash Out",
+    "Cash In",
+    "Reload",
+    "Refund",
+    "Payment",
+)
+
+#: Types that are money arriving. Everything else that carries no explicit sign
+#: is treated as money leaving, which is the safe default: an inflow wrongly
+#: called a spend inflates the spend total and gets noticed, while a spend
+#: wrongly called an inflow quietly understates it.
+INFLOW_TYPES = {
+    "duitnowreceivefrom",
+    "receivefromwallet",
+    "refund",
+    "reload",
+    "quickreloadpayment",
+    "quickreloadpaymentviagobalance",
+    "godailyearnings",
+    "gocashin",
+    "cashin",
+}
+
+
+def _squash(text: str) -> str:
+    """Lowercase, with whitespace, underscores and punctuation removed.
+
+    Used only for comparing type names, so that a name the renderer split across
+    a line break still matches the name this module knows.
+    """
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def _find_type(chunk: str) -> tuple[str, int, int]:
+    """The transaction type, and the span it occupied, or ("", -1, -1).
+
+    Matches on the squashed form, then walks the original text to recover the
+    span, because the span is what lets the description be found by elimination.
+    """
+    squashed_chunk = _squash(chunk)
+    # Map each character of the squashed text back to its index in the original.
+    positions = [i for i, char in enumerate(chunk) if re.match(r"[a-z0-9]", char.lower())]
+
+    for name in TYPES:
+        needle = _squash(name)
+        at = squashed_chunk.find(needle)
+        if at != -1:
+            return name, positions[at], positions[at + len(needle) - 1] + 1
+    return "", -1, -1
+
+
+def parse(text: str, source: str = "EWALLET") -> tuple[list[Txn], list[str]]:
+    """Statement text in, (rows, unparsed chunks) out."""
+    chunks = [c.strip() for c in ROW_START.split(text) if _DATE.search(c)]
+
+    rows: list[Txn] = []
+    unparsed: list[str] = []
+
+    for position, chunk in enumerate(chunks):
+        date_match = _DATE.search(chunk)
+        amounts = list(_MONEY.finditer(chunk))
+        if not date_match or not amounts:
+            unparsed.append(chunk)
+            continue
+
+        try:
+            when = datetime.strptime(date_match.group(1), "%d/%m/%Y").date()
+        except ValueError:
+            unparsed.append(chunk)
+            continue
+
+        # The last two money tokens are the amount and the closing balance. With
+        # only one token present the export omitted the balance for that row.
+        amount_match = amounts[-2] if len(amounts) >= 2 else amounts[-1]
+        balance = money(amounts[-1].group("value")) if len(amounts) >= 2 else None
+
+        txn_type, type_start, type_end = _find_type(chunk)
+        value = money(amount_match.group("value"))
+        sign = amount_match.group("sign")
+        if sign == "-":
+            value = -value
+        elif sign is None and _squash(txn_type) not in INFLOW_TYPES:
+            value = -value
+
+        status_match = _STATUS.search(chunk)
+        reference_match = _REFERENCE.search(chunk)
+
+        # The description is what is left once every field with a known shape has
+        # been cut out. Parsing it positionally would break the moment a merchant
+        # name contained a digit.
+        spans = [
+            date_match.span(),
+            amount_match.span(),
+            amounts[-1].span(),
+            status_match.span() if status_match else None,
+            reference_match.span() if reference_match else None,
+            (type_start, type_end) if type_start != -1 else None,
+        ]
+        remaining = chunk
+        for span in sorted((s for s in spans if s), key=lambda s: -s[0]):
+            remaining = remaining[: span[0]] + " " + remaining[span[1] :]
+        description = " ".join(remaining.split())
+
+        if not description and not txn_type:
+            unparsed.append(chunk)
+            continue
+
+        rows.append(
+            Txn(
+                date=when,
+                description=description or txn_type,
+                amount=value,
+                source=source,
+                txn_type=txn_type,
+                reference=reference_match.group(0) if reference_match else "",
+                balance=balance,
+                seq=position,
+            )
+        )
+
+    return rows, unparsed
+
+
+def looks_like_tng(text: str) -> bool:
+    """Enough of a fingerprint to route a PDF to this parser."""
+    squashed = _squash(text[:4000])
+    return "transactionhistory" in squashed or "tngdigital" in squashed or "gobalance" in squashed

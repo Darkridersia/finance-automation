@@ -16,8 +16,10 @@ Sample data is invented. No real statements, balances or account numbers.
 
 ```mermaid
 flowchart LR
-    A[Statement CSVs] --> B[Filter internal rows]
-    L[ledger.csv] --> D
+    P[Drive folder: statement PDFs] --> A
+    A[Parse: decrypt, extract, repair cents] --> B[Filter internal rows]
+    C0[Statement CSVs] --> B
+    L[ledger.csv optional] --> D
     B --> C[De-duplicate across exports]
     C --> D[Categorise: rules, then one batched model call]
     D --> E[Reconcile]
@@ -49,6 +51,73 @@ python -m reconbot.cli --statements path/to/*.csv --ledger path/to/ledger.csv
 # statements only, no ledger
 python -m reconbot.cli --statements path/to/*.csv --no-ledger
 ```
+
+## Statements go in as PDFs, nothing is typed
+
+A CSV only exists because someone converted a statement by hand. The readers in
+`reconbot/sources/` remove that step: drop a statement into a Google Drive folder
+and a scheduled run reads it.
+
+```bash
+# a file on disk
+python -m reconbot.cli --pdf path/to/statement.pdf --no-ledger
+
+# everything in the Drive inbox folder
+python -m reconbot.cli --from-drive --no-ledger
+```
+
+The layout is detected from the text, not the filename, because a file dropped
+into a folder by hand can be called anything. Passwords come from the
+environment (`TNG_PDF_PASSWORD`, `BANK_PDF_PASSWORD`) and never from the command
+line, which reaches shell history and CI logs.
+
+Three details are the actual work:
+
+**A password-protected PDF with no password is an error, not an empty month.**
+`pypdf` returns `0` from a failed decrypt rather than raising, and an
+undecrypted PDF yields no text. Read naively, a wrong password looks exactly
+like a statement with no transactions, and the run files a clean report over a
+month it never read.
+
+**Type names arrive broken mid-word.** The renderer emits
+`CARDISSUANCE_ PAYMENT` and `DUITNOW_RECEI VEFROM`. Matching strips whitespace
+and punctuation from both sides rather than guessing where the break lands —
+and the type is what supplies the direction on rows that carry no sign, so
+getting it wrong turns a top-up into a spend.
+
+**Bank cents arrive split from their ringgit.** `3,305.50` is extracted as
+`3,305.` and `50`, sometimes a newline apart. The running balance repairs it:
+`amount = this balance - the previous balance`. That repair is limited to the
+**cents** on purpose. A disagreement of a whole ringgit or more is not a
+rendering defect, it is a missing row — so the statement's own figure is kept and
+`BALANCE_MISMATCH` reports the break. Deriving amounts from balances wholesale
+would make that check unable to ever fire.
+
+A row no parser can read is **counted and shown in the report**, never dropped.
+Its text is printed only behind `--show-unparsed`, since a scheduled run's log
+is readable by anyone who can read the repository.
+
+Stuck on a layout? `--dump-text DIR` writes what came out of the PDF so the
+patterns can be tuned against it.
+
+### Why Drive and not email
+
+Statements arrive by email, so reading the inbox looks like the obvious route. It
+is the wrong one here, for two reasons that are properties of Google rather than
+of this project:
+
+- A **service account cannot read a personal `@gmail.com` mailbox.** Domain-wide
+  delegation needs a Workspace domain and a super-administrator account that
+  does not end in `@gmail.com`.
+- The alternative, per-user OAuth, issues **refresh tokens that expire after 7
+  days** while an external app's consent screen is still in *Testing*. A weekly
+  job would break roughly every other run.
+
+Saving an attachment to Drive is two taps, needs no second auth system, and the
+service account the report already uploads through is most of the credential.
+Reading uses `drive.readonly`, which sounds broad but is not: a service account
+has its own empty Drive and can read only what has been shared with it. Share
+one folder and the scope is that folder.
 
 ## What it finds
 
@@ -150,6 +219,13 @@ The report is published three ways, and the last two are optional:
 
 `output/` is git-ignored and never committed — a weekly no-op commit is noise.
 
+There is a second workflow, `.github/workflows/drive.yml`, for reconciling real
+statements out of Drive. It is **not** on a schedule here, and it uploads no
+artifact and deploys no Pages, because this repository is public: an Actions log
+and a build artifact are both readable by anyone who can read the repo. Its
+report goes to Drive only. A scheduled real run belongs in a private copy, where
+the `schedule` block can be uncommented safely.
+
 Two things about GitHub's scheduler, so neither looks like a bug:
 
 - Scheduled runs **may be delayed or dropped** under load. GitHub publishes no
@@ -168,8 +244,11 @@ still runs end to end.
 |---|---|
 | `ANTHROPIC_API_KEY` | the model step is skipped |
 | `ACCOUNT_HOLDER_NAME` | `OWN_TRANSFER` is never detected |
-| `GDRIVE_SA_JSON` | no Drive upload |
+| `GDRIVE_SA_JSON` | no Drive upload and no Drive pull |
 | `GDRIVE_FOLDER_ID` | no Drive upload |
+| `GDRIVE_INBOX_FOLDER_ID` | `--from-drive` has nowhere to read from |
+| `TNG_PDF_PASSWORD` | a protected e-wallet PDF is reported unreadable |
+| `BANK_PDF_PASSWORD` | a protected bank PDF is reported unreadable |
 
 `GDRIVE_SA_JSON` must be **one line**. GitHub masks braces in multi-line secrets,
 which corrupts the value. Google also recommends Workload Identity Federation
@@ -181,6 +260,12 @@ over long-lived service-account keys; this project uses a key for simplicity.
 reconbot/
   models.py      Txn and Exception_, Decimal money, the category list
   ingest.py      CSV readers, internal-row filter, cross-file de-duplication
+  sources/       statements in the formats they actually arrive in
+    pdfs.py        open and decrypt a PDF, hand back its text
+    tng.py         e-wallet export: field order, broken type names
+    bank_pdf.py    bank statement: cents repaired from the balance chain
+    drive.py       download the inbox folder (drive.readonly)
+    route.py       detect the layout from the text, not the filename
   categorise.py  rules, then one batched model call, then validation
   reconcile.py   matching and the six exception kinds
   report.py      HTML and CSV output
@@ -191,8 +276,9 @@ data/sample/     invented statements and ledger
 tests/           one test per exception kind, plus the quiet-failure cases
 ```
 
-Standard library throughout, plus `anthropic`, `pytest`, and three Google
-packages used only by `upload.py`.
+Standard library throughout, plus `anthropic`, `pytest`, `pypdf` with
+`cryptography` for the PDF readers, and three Google packages used by
+`upload.py` and `sources/drive.py`.
 
 ## Tests
 
@@ -201,8 +287,15 @@ pytest -q
 ```
 
 One test per exception kind, one asserting the sample data produces all six, and
-two covering the failures that would otherwise pass silently: de-duplication
-eating a real duplicate, and a single balance error being reported twice.
+the failures that would otherwise pass silently: de-duplication eating a real
+duplicate, a single balance error reported twice, a type name broken mid-word,
+cents repaired from the balance chain, and a whole-ringgit disagreement
+deliberately *not* repaired.
+
+The PDF parsers are tested against statement **text**, which is why extracting
+text lives in its own module: one job with one dependency, separate from the job
+with all the logic in it. The fixtures reproduce the two rendering defects in
+their documented shape. No real statement text is committed anywhere here.
 
 ## Licence
 

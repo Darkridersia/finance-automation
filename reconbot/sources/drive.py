@@ -1,0 +1,103 @@
+"""Download statements from a Google Drive folder.
+
+This is the half of the loop that removes the typing: the only manual step left
+is dropping a statement into the folder, and a scheduled run picks it up.
+
+Scopes. Uploading uses `drive.file`, which can only see files the service
+account itself created — deliberately narrow, and the reason it cannot be reused
+here. Reading someone else's uploads needs `drive.readonly`. That scope sounds
+broad, but a service account has its own empty Drive: it can read exactly what
+has been shared with it and nothing else. Share the one inbox folder and the
+scope is effectively folder-wide, not account-wide.
+
+No state is kept about which files have already been processed. A re-run that
+downloads last month's statement again is harmless, because cross-file
+de-duplication in `reconbot.ingest` drops rows that appear in more than one
+export. A processed-files list would be one more thing to get out of step with
+reality for no gain.
+"""
+
+import io
+import json
+import os
+from pathlib import Path
+
+#: Read-only on what has been shared with the service account.
+SCOPES = ["https://www.googleapis.com/auth/drive.readonly"]
+
+#: Downloaded at most this many statements per run, newest first, so a folder
+#: with years of history does not turn one scheduled run into an hour of traffic.
+DEFAULT_LIMIT = 12
+
+
+class DriveUnavailable(Exception):
+    """No credentials, no folder, or the API refused."""
+
+
+def _service():
+    raw = os.environ.get("GDRIVE_SA_JSON", "").strip()
+    if not raw:
+        raise DriveUnavailable("GDRIVE_SA_JSON is not set")
+    try:
+        from google.oauth2 import service_account
+        from googleapiclient.discovery import build
+
+        credentials = service_account.Credentials.from_service_account_info(
+            json.loads(raw), scopes=SCOPES
+        )
+        return build("drive", "v3", credentials=credentials)
+    except DriveUnavailable:
+        raise
+    except Exception as error:
+        raise DriveUnavailable(f"{type(error).__name__} building the Drive client") from error
+
+
+def pull(dest: Path, folder_id: str = "", limit: int = DEFAULT_LIMIT) -> list[Path]:
+    """Download the PDFs in the inbox folder into `dest`. Returns their paths.
+
+    Raises `DriveUnavailable` rather than returning an empty list, because an
+    empty list is indistinguishable from "the folder was empty" and a silent
+    credential failure would publish a report over no data at all.
+    """
+    folder_id = folder_id or os.environ.get("GDRIVE_INBOX_FOLDER_ID", "").strip()
+    if not folder_id:
+        raise DriveUnavailable("GDRIVE_INBOX_FOLDER_ID is not set")
+
+    drive = _service()
+    dest.mkdir(parents=True, exist_ok=True)
+
+    try:
+        listing = (
+            drive.files()
+            .list(
+                q=f"'{folder_id}' in parents and mimeType='application/pdf' and trashed=false",
+                orderBy="modifiedTime desc",
+                pageSize=limit,
+                fields="files(id,name,modifiedTime)",
+                supportsAllDrives=True,
+                includeItemsFromAllDrives=True,
+            )
+            .execute()
+        )
+    except Exception as error:
+        raise DriveUnavailable(
+            f"{type(error).__name__} listing the folder. Check that the folder is "
+            f"shared with the service account."
+        ) from error
+
+    from googleapiclient.http import MediaIoBaseDownload
+
+    saved: list[Path] = []
+    for entry in listing.get("files", []):
+        # Drive names are not trustworthy as paths: a name may contain separators.
+        safe = Path(entry["name"]).name or f"{entry['id']}.pdf"
+        target = dest / safe
+        buffer = io.BytesIO()
+        downloader = MediaIoBaseDownload(buffer, drive.files().get_media(fileId=entry["id"]))
+        done = False
+        while not done:
+            _, done = downloader.next_chunk()
+        target.write_bytes(buffer.getvalue())
+        saved.append(target)
+
+    return saved
