@@ -1,0 +1,46 @@
+"""The .env loader.
+
+The ordering test is the one that matters: a `.env` file must never be able to
+override a secret supplied as a real environment variable, because that is how
+CI passes credentials.
+"""
+
+from reconbot.config import load_env
+
+
+def test_values_are_loaded(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text("TNG_PDF_PASSWORD=0123456789\nGDRIVE_FOLDER_ID=abc\n", encoding="utf-8")
+    monkeypatch.delenv("TNG_PDF_PASSWORD", raising=False)
+    monkeypatch.delenv("GDRIVE_FOLDER_ID", raising=False)
+
+    assert load_env(env) == 2
+    import os
+
+    assert os.environ["TNG_PDF_PASSWORD"] == "0123456789"
+
+
+def test_the_real_environment_wins(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text("TNG_PDF_PASSWORD=from-the-file\n", encoding="utf-8")
+    monkeypatch.setenv("TNG_PDF_PASSWORD", "from-the-secret")
+
+    assert load_env(env) == 0
+    import os
+
+    assert os.environ["TNG_PDF_PASSWORD"] == "from-the-secret"
+
+
+def test_comments_blanks_and_quotes(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text('# a note\n\nACCOUNT_HOLDER_NAME="A B"\nbroken line\n', encoding="utf-8")
+    monkeypatch.delenv("ACCOUNT_HOLDER_NAME", raising=False)
+
+    assert load_env(env) == 1
+    import os
+
+    assert os.environ["ACCOUNT_HOLDER_NAME"] == "A B", "quotes must not become part of the value"
+
+
+def test_a_missing_file_is_not_an_error(tmp_path):
+    assert load_env(tmp_path / "nope") == 0
