@@ -240,6 +240,10 @@ own. Push something, or re-enable the schedule, to keep it alive.
 Copy `.env.example` to `.env`. Every value is optional; with none set the bot
 still runs end to end.
 
+`.env` is read by `reconbot/config.py`, twelve lines of standard library rather
+than a dependency for `KEY=VALUE`. Real environment variables **win** over the
+file, so a `.env` committed by accident cannot override a CI secret.
+
 | Variable | Unset means |
 |---|---|
 | `ANTHROPIC_API_KEY` | the model step is skipped |
@@ -270,6 +274,7 @@ reconbot/
   reconcile.py   matching and the six exception kinds
   report.py      HTML and CSV output
   upload.py      optional Google Drive upload, isolated here on purpose
+  config.py      reads .env, without a dependency
   cli.py         entry point
   prompts/       versioned prompt text
 data/sample/     invented statements and ledger
