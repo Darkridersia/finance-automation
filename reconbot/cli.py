@@ -79,8 +79,20 @@ def _collect_pdfs(args) -> list[Path]:
         # outside the repository tree, which is public. Real statements must not
         # end up anywhere `git add` can reach them.
         inbox = args.out.parent / "inbox"
-        pulled = drive.pull(inbox)
+        try:
+            pulled = drive.pull(inbox)
+        except drive.DriveUnavailable as error:
+            # A missing credential is a setup mistake, not a crash. Say which
+            # piece is missing and stop: reconciling nothing and calling it a
+            # clean month is the one outcome worth avoiding.
+            raise SystemExit(f"  ERROR: Drive is not configured. {error}")
         print(f"  {len(pulled)} PDFs downloaded from Drive into {inbox}")
+        if not pulled:
+            raise SystemExit(
+                "  ERROR: the Drive inbox folder holds no PDFs. Nothing was "
+                "reconciled. Check that the folder is shared with the service "
+                "account: an unshared folder lists as empty rather than failing."
+            )
         paths += pulled
     return paths
 
