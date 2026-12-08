@@ -1,0 +1,40 @@
+date,description,amount,category,note
+2026-11-01,Salary,4200.00,,
+2026-11-02,DuitNow trf to ewallet,-250.00,OWN_TRANSFER,wallet top-up
+2026-11-03,99 Speedmart groceries,-43.20,FOOD,
+2026-11-03,Grab ride to office,-18.50,TRANSPORT,
+2026-11-04,Rasool Bistro lunch,-12.80,FOOD,
+2026-11-04,Rental payment landlord,-1150.00,BILLS,
+2026-11-05,PLUS highway toll,-6.40,TRANSPORT,
+2026-11-06,CelcomDigi PARENT_1 line,-48.00,PASS_THROUGH,standing arrangement
+2026-11-06,TNB bill PARENT_1,-142.80,PASS_THROUGH,standing arrangement
+2026-11-07,Desa Mamak dinner,-15.60,FOOD,
+2026-11-09,DuitNow trf to ewallet,-800.00,OWN_TRANSFER,wallet top-up
+2026-11-10,KK Mart snacks,-9.90,FOOD,
+2026-11-11,Lent FRIEND_A,-25.00,CLAIM,owed back
+2026-11-12,Hoong Lee kopitiam,-8.50,FOOD,
+2026-11-12,Ranhill SAJ PARENT_1,-38.60,PASS_THROUGH,standing arrangement
+2026-11-13,Shell Select petrol,-70.00,TRANSPORT,
+2026-11-14,Ye Xiuzui pasar malam,-7.00,FOOD,
+2026-11-15,DuitNow trf to ACCOUNT_OWNER,-600.00,OWN_TRANSFER,
+2026-11-15,ACCOUNT_OWNER transfer in,600.00,OWN_TRANSFER,
+2026-11-16,Oriental Kopi brunch,-26.40,FOOD,
+2026-11-17,Spotify,-17.50,BILLS,
+2026-11-18,DuitNow trf to ewallet,-300.00,OWN_TRANSFER,wallet top-up
+2026-11-18,Cash lunch with team,-32.00,FOOD,paid cash
+2026-11-19,Box of Bricks lego gift,-189.00,LIFESTYLE,
+2026-11-20,LDP toll,-3.20,TRANSPORT,
+2026-11-20,Insurance premium monthly,-215.00,BILLS,
+2026-11-21,Barber,-25.00,PERSONAL,
+2026-11-22,Chagee,-14.90,FOOD,
+2026-11-23,Parking,-4.00,TRANSPORT,
+2026-11-23,DuitNow trf to ewallet,-180.00,OWN_TRANSFER,wallet top-up
+2026-11-24,HVK Vegetarian dinner split,-58.33,CLAIM,owed back by dinner group
+2026-11-26,Shopee return,35.00,,
+2026-11-26,Taiwan trip deposit agency,-1200.00,BIG_PLANNED,
+2026-11-27,WYM Kitchen lunch,-13.50,FOOD,
+2026-11-28,Anthropic Claude subscription,-88.00,BILLS,
+2026-11-28,Transfer from PARENT_1,181.40,,repayment
+2026-11-29,MR DIY household,-22.30,PERSONAL,
+2026-11-30,Stinky tofu supper,-12.00,FOOD,
+2026-11-30,Service charge,-8.00,BILLS,

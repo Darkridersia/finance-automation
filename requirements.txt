@@ -1,0 +1,7 @@
+anthropic>=0.40
+pytest>=8.0
+
+# Drive upload only (reconbot/upload.py). Everything else is the standard library.
+google-api-python-client>=2.100
+google-auth>=2.30
+google-auth-httplib2>=0.2

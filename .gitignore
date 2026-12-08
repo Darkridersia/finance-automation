@@ -1,0 +1,26 @@
+# Secrets — never commit
+.env
+*.pem
+*-service-account*.json
+*iam.gserviceaccount*.json
+
+# Real data — only data/sample/ is tracked
+data/real/
+data/private/
+
+# Planning notes. Kept locally, never published: they name the author, the
+# referral, the private system's path, and a Drive folder id.
+HANDOFF.md
+PROJECT_BRIEF.md
+docs/superpowers/
+
+# Generated output (published to Pages, never committed — see design §6.9)
+output/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/

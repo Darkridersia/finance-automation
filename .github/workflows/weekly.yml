@@ -1,0 +1,68 @@
+name: Weekly reconciliation
+
+on:
+  schedule:
+    # Sundays 00:00 UTC. GitHub may delay or drop a scheduled run under load.
+    - cron: "0 0 * * 0"
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+# Least privilege, plus what Pages deployment requires.
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Never let two runs publish at once; let a newer run win.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      # Tests gate the run. A broken matcher fails the build instead of
+      # publishing a wrong report — that is the point of the ordering.
+      - name: Test
+        run: pytest -q
+
+      - name: Reconcile
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ACCOUNT_HOLDER_NAME: ${{ vars.ACCOUNT_HOLDER_NAME }}
+          GDRIVE_SA_JSON: ${{ secrets.GDRIVE_SA_JSON }}
+          GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+        run: python -m reconbot.cli
+
+      - name: Name the report index.html for Pages
+        run: cp output/report.html output/index.html
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reconciliation-report
+          path: output/
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: output/
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
