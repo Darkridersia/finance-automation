@@ -21,6 +21,22 @@ from pathlib import Path
 #: this scope reaches exactly what has been shared with it and nothing else.
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
 
+#: A service account has no storage of its own, so CREATING a file in a personal
+#: Google account's Drive fails with HTTP 403 "Service Accounts do not have
+#: storage quota". Google's two suggested fixes, shared drives and OAuth
+#: delegation, both require Workspace and so are unavailable on a personal
+#: account.
+#:
+#: UPDATING a file the user already owns works, because the bytes are charged to
+#: that file's owner and the owner does not change. So the upload looks for an
+#: existing file of the same name and updates it, and only falls back to
+#: creating one.
+QUOTA_HELP = (
+    "a service account cannot CREATE files in a personal Google account's "
+    "Drive. Create an empty file of this name in the Drive folder once, by "
+    "hand; every run after that updates it in place."
+)
+
 
 def upload(paths: list[Path]) -> int:
     """Upload each file to the configured Drive folder. Returns the count sent."""
@@ -51,12 +67,57 @@ def upload(paths: list[Path]) -> int:
     sent = 0
     for path in paths:
         try:
-            drive.files().create(
-                body={"name": path.name, "parents": [folder_id]},
-                media_body=MediaFileUpload(str(path), resumable=False),
-                fields="id",
-            ).execute()
+            existing = _find(drive, folder_id, path.name)
+            media = MediaFileUpload(str(path), resumable=False)
+            if existing:
+                # The ONLY route that works for a service account on a personal
+                # Google account. See QUOTA_HELP.
+                drive.files().update(fileId=existing, media_body=media, fields="id").execute()
+            else:
+                drive.files().create(
+                    body={"name": path.name, "parents": [folder_id]},
+                    media_body=media,
+                    fields="id",
+                ).execute()
             sent += 1
         except Exception as error:
-            print(f"  Drive upload failed for {path.name} ({type(error).__name__})")
+            if "storage quota" in str(error).lower():
+                print(f"  Drive upload failed for {path.name}: {QUOTA_HELP}")
+            else:
+                # Print the message, not just the class. A bare class name sent
+                # the last diagnosis of this exact failure down a dead end.
+                print(f"  Drive upload failed for {path.name}: {str(error)[:300]}")
     return sent
+
+
+def _find(drive, folder_id: str, name: str) -> str:
+    """The id of a file called `name` already in the folder, or "" if none.
+
+    The folder is listed and the names compared in Python, rather than putting
+    the name into the Drive query. A name is attacker-controlled in the general
+    case and the query language needs escaping, which is one more thing to get
+    subtly wrong; comparing in Python needs none.
+
+    Updating in place also keeps each report at a stable Drive link, instead of
+    adding a new file beside last week's every run.
+    """
+    page = None
+    while True:
+        result = (
+            drive.files()
+            .list(
+                q=f"'{folder_id}' in parents and trashed = false",
+                pageSize=200,
+                pageToken=page,
+                fields="nextPageToken, files(id,name)",
+                supportsAllDrives=True,
+                includeItemsFromAllDrives=True,
+            )
+            .execute()
+        )
+        for entry in result.get("files", []):
+            if entry["name"] == name:
+                return entry["id"]
+        page = result.get("nextPageToken")
+        if not page:
+            return ""
