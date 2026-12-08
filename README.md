@@ -220,7 +220,23 @@ The report is published three ways, and the last two are optional:
 |---|---|
 | GitHub Pages | set Pages source to **GitHub Actions** |
 | Build artifact | nothing |
-| Google Drive | `GDRIVE_SA_JSON` and `GDRIVE_FOLDER_ID` secrets |
+| Google Drive | the two secrets below, plus one empty file per report |
+
+The Drive upload has a constraint worth knowing before you wire it up. A service
+account owns no storage, so **creating** a file in a personal Google account's
+Drive fails:
+
+```
+403 Service Accounts do not have storage quota. Leverage shared drives,
+or use OAuth delegation instead.
+```
+
+Both of Google's suggestions require Workspace. **Updating** a file the user
+already owns works, because the bytes are charged to that file's owner and the
+owner does not change. So create an empty `report.html`, `exceptions.csv` and
+`open_claims.csv` in the folder once, by hand, and every run updates them in
+place — which also keeps each report at a stable link rather than stacking a new
+file beside last week's.
 
 `output/` is git-ignored and never committed — a weekly no-op commit is noise.
 
