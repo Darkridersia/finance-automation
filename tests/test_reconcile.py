@@ -1,0 +1,206 @@
+"""One test per exception kind, plus the two cases most likely to break quietly.
+
+The tests gate the scheduled run, so a broken matcher fails the build instead of
+publishing a wrong report.
+"""
+
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from reconbot import reconcile
+from reconbot.ingest import load_statements, read_ledger
+from reconbot.models import Txn, money
+
+SAMPLE = Path(__file__).parent.parent / "data" / "sample"
+
+
+def txn(day, description, amount, source="EWALLET", balance=None, seq=0, **kw):
+    return Txn(
+        date=date(2026, 11, day),
+        description=description,
+        amount=money(amount),
+        source=source,
+        balance=money(balance) if balance is not None else None,
+        seq=seq,
+        **kw,
+    )
+
+
+# --- money -----------------------------------------------------------------
+
+
+def test_money_is_decimal_not_float():
+    """The whole point of Decimal: this is False for floats."""
+    assert money("0.10") + money("0.20") == money("0.30")
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [("1,234.50", "1234.50"), ("RM43.20", "43.20"), ("(12.00)", "-12.00"), ("", "0.00")],
+)
+def test_money_parses_statement_formats(raw, expected):
+    assert money(raw) == Decimal(expected)
+
+
+# --- one test per exception kind -------------------------------------------
+
+
+def test_duplicate():
+    rows = [
+        txn(24, "HVK VEGETARIAN", "-58.33", seq=0),
+        txn(24, "HVK VEGETARIAN", "-58.33", seq=1),
+    ]
+    found = reconcile.find_duplicates(rows)
+    assert [e.kind for e in found] == ["DUPLICATE"]
+    assert found[0].severity == "HIGH"
+
+
+def test_amount_mismatch():
+    statement = [txn(30, "STINKY TOFU SS15", "-11.00")]
+    ledger = [txn(30, "Stinky tofu supper", "-12.00", source="LEDGER")]
+    found = reconcile.reconcile(statement, ledger)
+    assert [e.kind for e in found] == ["AMOUNT_MISMATCH"]
+    assert found[0].severity == "HIGH"
+
+
+def test_unrecorded_is_high_above_the_threshold():
+    statement = [txn(10, "SHOPEE MY", "-620.00")]
+    found = reconcile.reconcile(statement, [])
+    assert [e.kind for e in found] == ["UNRECORDED"]
+    assert found[0].severity == "HIGH"
+
+
+def test_unrecorded_is_medium_below_the_threshold():
+    found = reconcile.reconcile([txn(10, "KK MART", "-9.90")], [])
+    assert found[0].severity == "MEDIUM"
+
+
+def test_missing_from_statement():
+    ledger = [txn(18, "Cash lunch with team", "-32.00", source="LEDGER")]
+    found = reconcile.reconcile([], ledger)
+    assert [e.kind for e in found] == ["MISSING_FROM_STATEMENT"]
+
+
+def test_balance_mismatch():
+    rows = [
+        txn(15, "Transfer in", "600.00", balance="727.53", seq=0),
+        txn(16, "ORIENTAL KOPI SL", "-26.40", balance="721.13", seq=1),  # should be 701.13
+    ]
+    found = reconcile.find_balance_mismatch(rows)
+    assert [e.kind for e in found] == ["BALANCE_MISMATCH"]
+
+
+def test_reload_unmatched():
+    internal = []  # nothing arrived in the wallet
+    statement = [txn(23, "DUITNOW TRF TO EWALLET", "-180.00", source="BANK")]
+    found = reconcile.find_unmatched_reloads(internal, statement)
+    assert [e.kind for e in found] == ["RELOAD_UNMATCHED"]
+
+
+def test_reload_that_arrived_is_not_an_exception():
+    internal = [txn(23, "Reload from bank", "180.00", source="EWALLET")]
+    statement = [txn(23, "DUITNOW TRF TO EWALLET", "-180.00", source="BANK")]
+    assert reconcile.find_unmatched_reloads(internal, statement) == []
+
+
+# --- the two quiet failures ------------------------------------------------
+
+
+def test_balance_mismatch_reports_only_the_first_break():
+    """One wrong balance breaks the chain twice. Reporting both would double-count
+    a single problem and bury the real one."""
+    rows = [
+        txn(1, "a", "-10.00", balance="90.00", seq=0),
+        txn(2, "b", "-10.00", balance="100.00", seq=1),  # wrong
+        txn(3, "c", "-10.00", balance="70.00", seq=2),  # correct from the real chain
+    ]
+    assert len(reconcile.find_balance_mismatch(rows)) == 1
+
+
+def test_cross_file_dedupe_does_not_eat_a_genuine_duplicate(tmp_path):
+    """De-duplication drops repeats BETWEEN exports. A real double charge is the
+    same row twice WITHIN one export, and must survive ingest — otherwise the
+    DUPLICATE check has nothing to find and the run looks clean while being wrong.
+    """
+    header = "Date,Status,Transaction Type,Reference,Description,Details,Amount,Balance\n"
+    row = "24/11/2026,Successful,DuitNow QR,{ref},HVK VEGETARIAN,Split,-58.33,100.00\n"
+
+    one = tmp_path / "a_statement.csv"
+    one.write_text(header + row.format(ref="R1") + row.format(ref="R2"), encoding="utf-8")
+
+    kept, _, dupes = load_statements([one])
+    assert len(kept) == 2, "a genuine double charge must survive ingest"
+    assert dupes == []
+    assert len(reconcile.find_duplicates(kept)) == 1
+
+
+def test_overlapping_exports_are_deduplicated(tmp_path):
+    header = "Date,Status,Transaction Type,Reference,Description,Details,Amount,Balance\n"
+    row = "24/11/2026,Successful,DuitNow QR,R1,HVK VEGETARIAN,Split,-58.33,100.00\n"
+
+    first = tmp_path / "a_statement.csv"
+    second = tmp_path / "b_statement.csv"
+    first.write_text(header + row, encoding="utf-8")
+    second.write_text(header + row, encoding="utf-8")
+
+    kept, _, dupes = load_statements([first, second])
+    assert len(kept) == 1
+    assert len(dupes) == 1
+
+
+# --- claims ----------------------------------------------------------------
+
+
+def test_a_claim_is_never_closed_automatically():
+    """A matching inflow is a suggestion. Only a human closes a claim."""
+    ledger = [txn(11, "Lent FRIEND_A", "-25.00", source="LEDGER", category="CLAIM")]
+    statement = [txn(20, "FRIEND_A", "25.00")]
+    claims = reconcile.open_claims(ledger, statement)
+
+    assert len(claims) == 1
+    claim, suggestion = claims[0]
+    assert suggestion is not None, "the repayment should be suggested"
+    assert claim.claim_status != "settled", "but the claim must stay open"
+
+
+# --- ingest filters --------------------------------------------------------
+
+
+def test_internal_rows_are_filtered_out_of_spending():
+    kept, internal, _ = load_statements([SAMPLE / "ewallet_statement.csv"])
+    types = {t.txn_type for t in internal}
+    assert types, "the sample must contain internal rows for the filter to show"
+    assert not any("Reload" in t.txn_type for t in kept)
+
+
+def test_sample_data_produces_every_exception_kind():
+    """End to end over the committed sample, with no API key. This is the claim
+    the README makes, so it is asserted rather than trusted."""
+    statements = sorted(SAMPLE.glob("*_statement.csv"))
+    kept, internal, _ = load_statements(statements)
+    ledger = read_ledger(SAMPLE / "ledger.csv")
+
+    found = (
+        reconcile.find_duplicates(kept)
+        + reconcile.find_balance_mismatch(kept + internal)
+        + reconcile.find_unmatched_reloads(internal, kept)
+        + reconcile.reconcile(kept, ledger)
+    )
+
+    assert {e.kind for e in found} == {
+        "UNRECORDED",
+        "MISSING_FROM_STATEMENT",
+        "AMOUNT_MISMATCH",
+        "DUPLICATE",
+        "RELOAD_UNMATCHED",
+        "BALANCE_MISMATCH",
+    }
+
+
+def test_fuzzy_merchant_matching():
+    assert reconcile.same_merchant("GRAB* RIDE MY", "Grab ride to office")
+    assert reconcile.same_merchant("NG POH HIN BARBER", "Barber")
+    assert not reconcile.same_merchant("SHOPEE MY", "Shell Select petrol")

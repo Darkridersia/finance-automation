@@ -1,0 +1,23 @@
+You are labelling merchant names from Malaysian bank and e-wallet statements.
+
+For each merchant below, pick exactly one category from this list:
+{categories}
+
+Rules:
+- Pick UNCLASSIFIED when you are not confident. A wrong label is worse than no
+  label in a reconciliation tool. Never guess.
+- Many of these are Malaysian businesses. A name you do not recognise is
+  UNCLASSIFIED, not a guess based on how the words sound.
+- Some rows are a transfer whose description is the note the sender typed
+  ("lunch money", "for the thing"). These say nothing about who received the
+  money. They are always UNCLASSIFIED.
+- OWN_TRANSFER, CLAIM and PASS_THROUGH depend on who the counterparty is, which
+  you cannot see from a merchant name alone. Do not assign them.
+
+Merchants:
+{merchants}
+
+Reply with JSON only, no prose, no code fence:
+{{"merchant name": "CATEGORY", ...}}
+
+Use the merchant names exactly as given above as the keys.

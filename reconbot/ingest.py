@@ -1,0 +1,169 @@
+"""CSV in, Txn out.
+
+Three readers, because the three sources look nothing alike:
+
+  e-wallet  Date Status "Transaction Type" Reference Description Details Amount Balance
+  bank      Date Description Debit Credit Balance
+  ledger    date description amount category note
+
+Two jobs beyond parsing, and both change the totals:
+
+  * drop internal rows (reloads, cash in/out, interest) — see INTERNAL_TYPES
+  * de-duplicate rows that appear in more than one export
+
+De-duplication is deliberately scoped ACROSS files only. A genuine double charge
+is the same date, merchant and amount twice in ONE file, which is exactly what a
+naive row hash would delete. Collapsing it would hide the DUPLICATE exception and
+the run would look clean while being wrong.
+"""
+
+import csv
+import hashlib
+from datetime import date, datetime
+from pathlib import Path
+
+from .models import Txn, money
+
+#: Transaction types that are not spending. A wallet top-up is money arriving in
+#: the wallet from the account holder's own bank; counting it as either income or
+#: spend makes every total wrong and fills the exception list with phantoms.
+INTERNAL_TYPES = {
+    "reload",
+    "quick reload payment",
+    "ewallet cash out",
+    "cash out",
+    "cash in",
+    "daily earnings",
+}
+
+#: Types that mean "a top-up arrived in the wallet". Paired against bank debits
+#: to find reloads that left the bank and never landed.
+RELOAD_TYPES = {"reload", "quick reload payment"}
+
+_EWALLET_DATE = "%d/%m/%Y"
+_LEDGER_DATE = "%Y-%m-%d"
+
+
+def _parse_date(text: str, fmt: str) -> date:
+    return datetime.strptime(text.strip(), fmt).date()
+
+
+def _row_id(txn: Txn) -> str:
+    """Stable hash of a row's meaning.
+
+    The source filename is deliberately NOT part of the hash: two exports of the
+    same transaction must collide so cross-file de-duplication can drop one.
+    A reference, where the statement supplies one, identifies the transaction
+    better than its text does.
+    """
+    if txn.reference:
+        key = f"{txn.source}|{txn.reference}"
+    else:
+        normalised = " ".join(txn.description.lower().split())
+        key = f"{txn.source}|{txn.date}|{normalised}|{txn.amount}"
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def _is_internal(txn_type: str) -> bool:
+    lowered = " ".join(txn_type.lower().replace("_", " ").split())
+    return any(marker in lowered for marker in INTERNAL_TYPES)
+
+
+def read_ewallet(path: Path) -> list[Txn]:
+    """E-wallet export. Amount is signed; negative is money out."""
+    rows = []
+    with open(path, newline="", encoding="utf-8") as handle:
+        for position, raw in enumerate(csv.DictReader(handle)):
+            if (raw.get("Status") or "").strip().lower() not in ("", "successful"):
+                continue
+            txn = Txn(
+                date=_parse_date(raw["Date"], _EWALLET_DATE),
+                description=(raw.get("Description") or "").strip(),
+                amount=money(raw.get("Amount")),
+                source="EWALLET",
+                txn_type=(raw.get("Transaction Type") or "").strip(),
+                reference=(raw.get("Reference") or "").strip(),
+                balance=money(raw["Balance"]) if raw.get("Balance") else None,
+                note=(raw.get("Details") or "").strip(),
+                seq=position,
+            )
+            txn.id = _row_id(txn)
+            rows.append(txn)
+    return rows
+
+
+def read_bank(path: Path) -> list[Txn]:
+    """Bank export. Separate Debit and Credit columns, no signed amount."""
+    rows = []
+    with open(path, newline="", encoding="utf-8") as handle:
+        for position, raw in enumerate(csv.DictReader(handle)):
+            debit = money(raw.get("Debit"))
+            credit = money(raw.get("Credit"))
+            txn = Txn(
+                date=_parse_date(raw["Date"], _EWALLET_DATE),
+                description=(raw.get("Description") or "").strip(),
+                amount=credit - debit,
+                source="BANK",
+                balance=money(raw["Balance"]) if raw.get("Balance") else None,
+                seq=position,
+            )
+            txn.id = _row_id(txn)
+            rows.append(txn)
+    return rows
+
+
+def read_ledger(path: Path) -> list[Txn]:
+    """Hand-kept record. A category typed here beats both rules and the model."""
+    rows = []
+    with open(path, newline="", encoding="utf-8") as handle:
+        for position, raw in enumerate(csv.DictReader(handle)):
+            category = (raw.get("category") or "").strip().upper()
+            txn = Txn(
+                date=_parse_date(raw["date"], _LEDGER_DATE),
+                description=(raw.get("description") or "").strip(),
+                amount=money(raw.get("amount")),
+                source="LEDGER",
+                note=(raw.get("note") or "").strip(),
+                category=category,
+                category_by="manual" if category else "",
+                seq=position,
+            )
+            txn.id = _row_id(txn)
+            rows.append(txn)
+    return rows
+
+
+def load_statements(paths: list[Path]) -> tuple[list[Txn], list[Txn], list[Txn]]:
+    """Read every statement.
+
+    Returns (spending rows, internal rows, rows dropped as cross-file duplicates).
+    The last two are returned rather than discarded so the report can show the
+    filters did something.
+    """
+    per_file: list[list[Txn]] = []
+    for path in paths:
+        with open(path, newline="", encoding="utf-8") as handle:
+            header = handle.readline()
+        reader = read_ewallet if "Transaction Type" in header else read_bank
+        per_file.append(reader(path))
+
+    kept: list[Txn] = []
+    internal: list[Txn] = []
+    duplicates: list[Txn] = []
+    seen: set[str] = set()
+
+    for rows in per_file:
+        # Scoped to this file, so a genuine double charge within one export survives.
+        seen_here: set[str] = set()
+        for txn in rows:
+            if _is_internal(txn.txn_type):
+                internal.append(txn)
+                continue
+            if txn.id in seen and txn.id not in seen_here:
+                duplicates.append(txn)
+                continue
+            seen_here.add(txn.id)
+            kept.append(txn)
+        seen |= seen_here
+
+    return kept, internal, duplicates
