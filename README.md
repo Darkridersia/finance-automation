@@ -248,7 +248,8 @@ file, so a `.env` committed by accident cannot override a CI secret.
 |---|---|
 | `ANTHROPIC_API_KEY` | the model step is skipped |
 | `ACCOUNT_HOLDER_NAME` | `OWN_TRANSFER` is never detected |
-| `GDRIVE_SA_JSON` | no Drive upload and no Drive pull |
+| `GDRIVE_SA_JSON` | the key file path is used instead |
+| `GDRIVE_SA_JSON_FILE` | with neither set, no Drive upload and no Drive pull |
 | `GDRIVE_FOLDER_ID` | no Drive upload |
 | `GDRIVE_INBOX_FOLDER_ID` | `--from-drive` has nowhere to read from |
 | `TNG_PDF_PASSWORD` | a protected e-wallet PDF is reported unreadable |

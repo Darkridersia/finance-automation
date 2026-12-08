@@ -34,3 +34,32 @@ def load_env(path: Path = Path(".env")) -> int:
             os.environ[key] = value
             loaded += 1
     return loaded
+
+
+def service_account_info() -> dict:
+    """The Google service-account key, as a dict, or {} if none is configured.
+
+    Two ways in, and the file path is the better one locally:
+
+      GDRIVE_SA_JSON        the key itself, as ONE line of JSON
+      GDRIVE_SA_JSON_FILE   a path to the key file
+
+    CI needs the inline form, because a secret is a string and there is no file
+    to point at. A local run should use the path instead: copying a private key
+    into a second file means two copies to keep track of and two chances to
+    commit one. Pointing at the original keeps exactly one.
+
+    The inline value wins when both are set, so a CI secret is never shadowed by
+    a stale path left in a `.env`.
+    """
+    import json
+
+    raw = os.environ.get("GDRIVE_SA_JSON", "").strip()
+    if raw:
+        return json.loads(raw)
+
+    path = os.environ.get("GDRIVE_SA_JSON_FILE", "").strip()
+    if path:
+        return json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+
+    return {}

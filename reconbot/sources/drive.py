@@ -18,7 +18,6 @@ reality for no gain.
 """
 
 import io
-import json
 import os
 from pathlib import Path
 
@@ -35,16 +34,19 @@ class DriveUnavailable(Exception):
 
 
 def _service():
-    raw = os.environ.get("GDRIVE_SA_JSON", "").strip()
-    if not raw:
-        raise DriveUnavailable("GDRIVE_SA_JSON is not set")
+    from ..config import service_account_info
+
+    try:
+        key = service_account_info()
+    except Exception as error:
+        raise DriveUnavailable(f"{type(error).__name__} reading the service-account key") from error
+    if not key:
+        raise DriveUnavailable("neither GDRIVE_SA_JSON nor GDRIVE_SA_JSON_FILE is set")
     try:
         from google.oauth2 import service_account
         from googleapiclient.discovery import build
 
-        credentials = service_account.Credentials.from_service_account_info(
-            json.loads(raw), scopes=SCOPES
-        )
+        credentials = service_account.Credentials.from_service_account_info(key, scopes=SCOPES)
         return build("drive", "v3", credentials=credentials)
     except DriveUnavailable:
         raise

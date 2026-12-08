@@ -44,3 +44,35 @@ def test_comments_blanks_and_quotes(tmp_path, monkeypatch):
 
 def test_a_missing_file_is_not_an_error(tmp_path):
     assert load_env(tmp_path / "nope") == 0
+
+
+def test_the_key_can_come_from_a_file_rather_than_be_copied(tmp_path, monkeypatch):
+    """Pointing at the key file means one copy of a private key on disk, not two."""
+    from reconbot.config import service_account_info
+
+    key = tmp_path / "sa.json"
+    key.write_text('{"client_email": "x@y.iam.gserviceaccount.com"}', encoding="utf-8")
+    monkeypatch.delenv("GDRIVE_SA_JSON", raising=False)
+    monkeypatch.setenv("GDRIVE_SA_JSON_FILE", str(key))
+
+    assert service_account_info()["client_email"] == "x@y.iam.gserviceaccount.com"
+
+
+def test_the_inline_key_wins_over_a_stale_path(tmp_path, monkeypatch):
+    """A path left in a .env must not shadow the secret a CI run supplies."""
+    from reconbot.config import service_account_info
+
+    key = tmp_path / "sa.json"
+    key.write_text('{"client_email": "from-the-file"}', encoding="utf-8")
+    monkeypatch.setenv("GDRIVE_SA_JSON_FILE", str(key))
+    monkeypatch.setenv("GDRIVE_SA_JSON", '{"client_email": "from-the-secret"}')
+
+    assert service_account_info()["client_email"] == "from-the-secret"
+
+
+def test_no_key_configured_is_empty_not_an_error(monkeypatch):
+    from reconbot.config import service_account_info
+
+    monkeypatch.delenv("GDRIVE_SA_JSON", raising=False)
+    monkeypatch.delenv("GDRIVE_SA_JSON_FILE", raising=False)
+    assert service_account_info() == {}
