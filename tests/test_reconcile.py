@@ -200,6 +200,19 @@ def test_sample_data_produces_every_exception_kind():
     }
 
 
+def test_matched_statement_rows_inherit_the_ledger_category():
+    """The ledger knows the counterparty; a merchant name cannot. Without this
+    inheritance every 'not my spending' total reads zero."""
+    statement = [txn(6, "CELCOMDIGI PREPAID", "-48.00", category="BILLS", category_by="rule")]
+    ledger = [
+        txn(6, "CelcomDigi PARENT_1 line", "-48.00", source="LEDGER",
+            category="PASS_THROUGH", category_by="manual")
+    ]
+    assert reconcile.reconcile(statement, ledger) == []
+    assert statement[0].category == "PASS_THROUGH"
+    assert statement[0].is_spend is False, "a pass-through is not the holder's spend"
+
+
 def test_fuzzy_merchant_matching():
     assert reconcile.same_merchant("GRAB* RIDE MY", "Grab ride to office")
     assert reconcile.same_merchant("NG POH HIN BARBER", "Barber")
