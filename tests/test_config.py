@@ -76,3 +76,11 @@ def test_no_key_configured_is_empty_not_an_error(monkeypatch):
     monkeypatch.delenv("GDRIVE_SA_JSON", raising=False)
     monkeypatch.delenv("GDRIVE_SA_JSON_FILE", raising=False)
     assert service_account_info() == {}
+
+
+def test_system_certificates_is_optional_and_never_raises():
+    """A machine without truststore must still run. The function reports whether
+    it did anything rather than failing."""
+    from reconbot.config import use_system_certificates
+
+    assert use_system_certificates() in (True, False)

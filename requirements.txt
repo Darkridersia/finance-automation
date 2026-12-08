@@ -10,3 +10,10 @@ cryptography>=42.0
 google-api-python-client>=2.100
 google-auth>=2.30
 google-auth-httplib2>=0.2
+
+# Verify TLS against the OS certificate store rather than the certifi bundle.
+# Needed on any machine where antivirus or a corporate proxy intercepts TLS and
+# re-signs with a root installed in the OS store but absent from certifi; there,
+# every Google call otherwise fails as CERTIFICATE_VERIFY_FAILED. Optional: the
+# code skips it when it is not installed.
+truststore>=0.9

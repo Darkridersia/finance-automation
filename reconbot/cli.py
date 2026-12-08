@@ -126,11 +126,14 @@ def _dump_text(paths: list[Path], target: Path) -> int:
 def run(args) -> int:
     import os
 
-    from .config import load_env
+    from .config import load_env, use_system_certificates
 
     # Before anything reads os.environ. Real environment variables win, so this
     # is a convenience for local runs and a no-op in CI.
     load_env()
+
+    # Before any network call. A no-op unless truststore is installed.
+    use_system_certificates()
 
     pdf_paths = _collect_pdfs(args)
 

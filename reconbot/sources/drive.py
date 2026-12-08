@@ -3,12 +3,15 @@
 This is the half of the loop that removes the typing: the only manual step left
 is dropping a statement into the folder, and a scheduled run picks it up.
 
-Scopes. Uploading uses `drive.file`, which can only see files the service
-account itself created — deliberately narrow, and the reason it cannot be reused
-here. Reading someone else's uploads needs `drive.readonly`. That scope sounds
-broad, but a service account has its own empty Drive: it can read exactly what
-has been shared with it and nothing else. Share the one inbox folder and the
-scope is effectively folder-wide, not account-wide.
+Scopes. Reading uses `drive.readonly`. That sounds broad and is not: a service
+account has its own empty Drive, so it reads exactly what has been shared with
+it and nothing else. Share the one inbox folder and the scope is folder-wide,
+not account-wide.
+
+`drive.file`, which looks like the careful choice, does not work for this at
+all. It grants access only to files the application itself created, so a folder
+made by hand in the Drive UI is invisible to it — `files.get` returns 404 even
+when the service account has been granted Editor.
 
 No state is kept about which files have already been processed. A re-run that
 downloads last month's statement again is harmless, because cross-file
