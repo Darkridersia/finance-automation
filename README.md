@@ -115,9 +115,14 @@ of this project:
 
 Saving an attachment to Drive is two taps, needs no second auth system, and the
 service account the report already uploads through is most of the credential.
-Reading uses `drive.readonly`, which sounds broad but is not: a service account
-has its own empty Drive and can read only what has been shared with it. Share
-one folder and the scope is that folder.
+
+A note on scopes, because the obvious choice is wrong. Reading uses
+`drive.readonly` and writing uses `drive`. Both sound broad and neither is: a
+service account has its own empty Drive, so it reaches exactly what has been
+shared with it. The narrow-looking `drive.file` does **not** work here — it
+grants access only to files the application itself created, so a folder made by
+hand in the Drive UI returns 404 even when the service account holds Editor on
+it, and the upload fails with no obvious cause.
 
 ## What it finds
 

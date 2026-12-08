@@ -63,3 +63,30 @@ def service_account_info() -> dict:
         return json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
 
     return {}
+
+
+def use_system_certificates() -> bool:
+    """Verify TLS against the operating system's trust store, if possible.
+
+    Python verifies against the `certifi` bundle, which lists public certificate
+    authorities and nothing else. Antivirus products and corporate proxies
+    commonly intercept TLS and re-sign traffic with a root they install in the
+    OPERATING SYSTEM's store — trusted by the browser, absent from `certifi`.
+    Every Google API call then fails with:
+
+        SSL: CERTIFICATE_VERIFY_FAILED ... unable to get local issuer certificate
+
+    which reads like a credential problem and is not one. `truststore` points
+    Python at the OS store, where that root already is.
+
+    This does not lower verification: certificates are still verified, against a
+    different and locally more accurate set of authorities. Returns False and
+    changes nothing when `truststore` is not installed, which is the normal case
+    in CI, where nothing is intercepting anything.
+    """
+    try:
+        import truststore
+    except ImportError:
+        return False
+    truststore.inject_into_ssl()
+    return True
