@@ -33,7 +33,17 @@ def read_pdf(path: Path) -> tuple[list[Txn], list[str]]:
     else:
         raise last
 
-    if tng.looks_like_tng(text):
+    # Order matters, and neither parser may simply go first.
+    #
+    # The footer block of deferred cents is unambiguous: nothing else produces
+    # it, so it decides immediately.
+    #
+    # Otherwise the e-wallet's marker words decide, because the bank's remaining
+    # fingerprint is a "Balance" column — which the e-wallet export also has, so
+    # checking the bank next would let it take e-wallet statements.
+    if bank_pdf.has_deferred_cents(text):
+        rows, unparsed = bank_pdf.parse(text, source="BANK")
+    elif tng.looks_like_tng(text):
         rows, unparsed = tng.parse(text, source="EWALLET")
     elif bank_pdf.looks_like_bank_pdf(text):
         rows, unparsed = bank_pdf.parse(text, source="BANK")
@@ -41,6 +51,16 @@ def read_pdf(path: Path) -> tuple[list[Txn], list[str]]:
         raise Unrecognised(
             f"{path.name}: no parser recognised this layout. Run with --dump-text "
             f"to see what came out of the PDF."
+        )
+
+    if not rows:
+        # A statement that parses to nothing is a routing or layout failure, not
+        # a quiet month. Left to return an empty list, it reconciles zero rows,
+        # finds zero exceptions and files a report saying all is well.
+        raise Unrecognised(
+            f"{path.name}: the layout was recognised but produced NO rows"
+            + (f" ({len(unparsed)} chunks unparsed)" if unparsed else "")
+            + ". Run with --dump-text to see what came out of the PDF."
         )
 
     for txn in rows:

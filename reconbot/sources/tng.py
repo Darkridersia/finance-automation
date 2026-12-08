@@ -178,7 +178,21 @@ def parse(text: str, source: str = "EWALLET") -> tuple[list[Txn], list[str]]:
     return rows, unparsed
 
 
+#: Markers only this export carries. "Transaction History" is NOT among them:
+#: a bank statement headed "Account Details and Transaction History" contains it,
+#: and matching on it routed that statement here, where it produced zero rows
+#: and zero complaints.
+_FINGERPRINTS = ("tngdigital", "gobalance", "godailyearnings", "ewalletcashout", "duitnowqr")
+
+
 def looks_like_tng(text: str) -> bool:
-    """Enough of a fingerprint to route a PDF to this parser."""
-    squashed = _squash(text[:4000])
-    return "transactionhistory" in squashed or "tngdigital" in squashed or "gobalance" in squashed
+    """Enough of a fingerprint to route a PDF to this parser.
+
+    Needs BOTH a marker unique to this export and at least one row in its date
+    format. Either alone is too weak: the markers can appear in a covering
+    letter, and `d/m/yyyy` rows are not unique to anyone.
+    """
+    squashed = _squash(text[:8000])
+    if not any(mark in squashed for mark in _FINGERPRINTS):
+        return False
+    return bool(ROW_START.split(text)[1:])
