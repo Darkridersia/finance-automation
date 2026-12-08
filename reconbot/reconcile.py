@@ -170,6 +170,14 @@ def reconcile(statement: list[Txn], ledger: list[Txn]) -> list[Exception_]:
         hit = next((l for l in unmatched_ledger if _matches(txn, l)), None)
         if hit:
             unmatched_ledger.remove(hit)
+            # The ledger is the authoritative label: it knows who the
+            # counterparty was, which a merchant name cannot show. Without this
+            # inheritance PASS_THROUGH, CLAIM and OWN_TRANSFER never reach the
+            # statement rows the totals are built from, and every "not my
+            # spending" figure reads zero.
+            if hit.category:
+                txn.category = hit.category
+                txn.category_by = hit.category_by or "manual"
             continue
 
         # Same merchant, same date, different amount is a mismatch rather than

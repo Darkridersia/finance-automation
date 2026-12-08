@@ -25,6 +25,13 @@ flowchart LR
     F --> G[GitHub Pages · build artifact · Google Drive]
 ```
 
+## The report
+
+![Reconciliation report: 9 exceptions across six kinds, open claims, and spend split between the account holder's own spending and money that only passed through their account](docs/report.png)
+
+Published to GitHub Pages on every run:
+**[darkridersia.github.io/finance-automation](https://darkridersia.github.io/finance-automation/)**
+
 ## Run it
 
 ```bash
