@@ -8,16 +8,21 @@ Credentials arrive as ONE line of JSON in GDRIVE_SA_JSON. GitHub masks braces in
 multi-line secrets, which corrupts the value.
 """
 
-import json
 import os
 from pathlib import Path
 
 
 def upload(paths: list[Path]) -> int:
     """Upload each file to the configured Drive folder. Returns the count sent."""
-    raw = os.environ.get("GDRIVE_SA_JSON", "").strip()
+    from .config import service_account_info
+
     folder_id = os.environ.get("GDRIVE_FOLDER_ID", "").strip()
-    if not raw or not folder_id:
+    try:
+        key = service_account_info()
+    except Exception as error:
+        print(f"  Drive upload skipped ({type(error).__name__} reading the key)")
+        return 0
+    if not key or not folder_id:
         return 0
 
     try:
@@ -26,7 +31,7 @@ def upload(paths: list[Path]) -> int:
         from googleapiclient.http import MediaFileUpload
 
         credentials = service_account.Credentials.from_service_account_info(
-            json.loads(raw), scopes=["https://www.googleapis.com/auth/drive.file"]
+            key, scopes=["https://www.googleapis.com/auth/drive.file"]
         )
         drive = build("drive", "v3", credentials=credentials)
     except Exception as error:
