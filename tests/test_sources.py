@@ -147,3 +147,121 @@ def test_rows_keep_statement_order_for_the_balance_chain():
 def test_money_stays_decimal_through_the_pdf_path():
     rows, _ = bank_pdf.parse(BANK_TEXT)
     assert all(isinstance(r.amount, Decimal) for r in rows)
+
+
+# --- bank, with the cents deferred to a block at the foot of the page -------
+
+#: The layout a real export produces: every figure's ringgit appears in the
+#: transaction rows, and all of the CENTS are collected at the bottom as
+#: `MYR nn MYR nn` lines, paired positionally with the ringgit above.
+#:
+#: Invented figures throughout, in the real layout's shape. The chain below is
+#: internally consistent, oldest first: 49.95 + 0.05 = 50.00,
+#: 50.00 + 1650.25 = 1700.25, 1700.25 - 200.00 = 1500.25.
+DEFERRED_CENTS_TEXT = """Account Details and Transaction History
+Date Transaction Details Money In Money Out Balance
+05 Dec 2026
+DUITNOW TO ACCOUNT
+261039026
+ACCOUNT_OWNER
+Fund Transfer
+    200.   1,500.
+05 Dec 2026
+DUITNOW TO ACCOUNT
+442960293
+EMPLOYER_X SDN. BHD.
+SALARY NOV'26
+  1,650.     1,700.
+30 Nov 2026 CREDIT INTEREST   0.     50.
+30 Nov 2026
+DUITNOW TO ACCOUNT
+440826312
+FRIEND_A
+Fund transfer
+  9.     49.
+SA STATEMENT
+Protected by PIDM up to RM250,000 for each depositor
+Current Balance
+  1,500.MYR 25
+Available Balance
+  1,500.MYR 25
+Account Holder
+ACCOUNT_OWNER
+MYR 00 MYR 25
+MYR 25 MYR 25
+MYR 05 MYR 00
+MYR 00 MYR 95
+"""
+
+
+def test_cents_deferred_to_the_footer_are_paired_positionally():
+    rows, unparsed = bank_pdf.parse(DEFERRED_CENTS_TEXT)
+    assert unparsed == []
+    assert [r.balance for r in rows] == [
+        money("49.95"),
+        money("50.00"),
+        money("1700.25"),
+        money("1500.25"),
+    ]
+
+
+def test_rows_are_reversed_to_oldest_first():
+    """Statements print newest first. The balance chain is only meaningful the
+    other way round, and `seq` has to agree with it."""
+    rows, _ = bank_pdf.parse(DEFERRED_CENTS_TEXT)
+    assert [r.date for r in rows] == [
+        date(2026, 11, 30),
+        date(2026, 11, 30),
+        date(2026, 12, 5),
+        date(2026, 12, 5),
+    ]
+    assert [r.seq for r in rows] == [0, 1, 2, 3]
+
+
+def test_signs_come_from_the_chain_in_the_deferred_layout():
+    """Money in and money out are separate columns, and flattening the table
+    loses which one a figure sat in."""
+    rows, _ = bank_pdf.parse(DEFERRED_CENTS_TEXT)
+    assert [r.amount for r in rows] == [
+        money("-9.00"),
+        money("0.05"),
+        money("1650.25"),
+        money("-200.00"),
+    ]
+
+
+def test_the_footers_repeated_balances_are_not_counted_as_figures():
+    """The footer reprints the balance twice ("Current Balance 1,500.MYR 25").
+    Counted as transaction figures, those shift every pairing by one and every
+    amount on the statement comes out wrong while looking entirely plausible.
+    """
+    rows, unparsed = bank_pdf.parse(DEFERRED_CENTS_TEXT)
+    assert unparsed == []
+    assert len(rows) == 4
+    assert rows[-1].amount == money("-200.00")
+
+
+def test_a_cents_count_that_does_not_match_is_refused_not_guessed():
+    broken = DEFERRED_CENTS_TEXT.replace("MYR 00 MYR 95\n", "MYR 00\n")
+    rows, unparsed = bank_pdf.parse(broken)
+    assert rows == []
+    assert any("refused" in chunk for chunk in unparsed)
+
+
+def test_the_counterparty_name_survives_into_the_description():
+    """An inflow carrying the account holder's own name is their own money, not
+    income. The name is the only evidence of that, so it must not be stripped."""
+    rows, _ = bank_pdf.parse(DEFERRED_CENTS_TEXT)
+    assert "ACCOUNT_OWNER" in rows[-1].description
+    assert "EMPLOYER_X" in rows[2].description
+    assert "1,500." not in rows[-1].description, "figures must not leak into the description"
+
+
+def test_a_deferred_cents_row_with_no_figures_left_is_clean():
+    rows, _ = bank_pdf.parse(DEFERRED_CENTS_TEXT)
+    assert rows[1].description == "CREDIT INTEREST", "no stray punctuation from the figures"
+
+
+def test_day_month_year_text_dates_parse():
+    rows, _ = bank_pdf.parse(DEFERRED_CENTS_TEXT)
+    assert rows[0].date == date(2026, 11, 30)

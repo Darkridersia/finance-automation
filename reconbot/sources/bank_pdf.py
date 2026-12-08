@@ -1,101 +1,213 @@
-"""Parse a bank statement PDF whose cents survive the export badly.
+"""Parse a bank statement PDF whose cents do not sit next to their ringgit.
 
-One defect drives this whole module. The renderer puts a line break inside money
-values, so `3,305.48` is extracted as `3,305.` followed by `48` — sometimes a
-space apart, sometimes a newline apart, sometimes several tokens apart. A plain
-`\\d+\\.\\d{2}` match finds nothing, and a tolerant match sometimes grabs the
-wrong two digits.
+Two layouts, because one bank's export does something genuinely strange.
 
-The repair uses the running balance as the authority:
+**Deferred cents.** The renderer emits the ringgit of every figure in the
+transaction rows, then collects all the CENTS together in a block of
+`MYR nn MYR nn` lines at the foot of the page:
 
-    amount = this row's balance - the previous row's balance
+    05 Dec 2026
+    DUITNOW TO ACCOUNT
+    EMPLOYER_X
+    SALARY
+        3,276.   3,305.
+    ...
+    MYR 45 MYR 48
 
-That is exact whenever both balances parsed, and it also settles the sign, which
-a flattened debit/credit pair no longer carries.
+`3,276.` and `3,305.` are the amount and the balance; their cents, `45` and
+`48`, are forty lines further down. Pairing is positional: the nth cents value
+belongs to the nth ringgit value in document order. Verified against a real
+statement, where every balance in the chain then reconciles exactly.
 
-The repair is deliberately limited to the CENTS. If the parsed ringgit figure and
-the chain disagree by a whole ringgit or more, that is not a rendering defect —
-it is a missing or corrupt row, which is exactly what `BALANCE_MISMATCH` exists
-to report. Overwriting the amount wholesale from the chain would make that check
-tautological: amounts derived from balances can never disagree with balances.
+**Inline cents.** The simpler defect, where `3,305.48` merely breaks across a
+line as `3,305.` and `48`. Handled by the fallback path.
+
+Three further properties of the real export matter as much as the cents:
+
+* **Rows are newest first.** The balance chain only means anything oldest-first,
+  so rows are reversed before any of it is used.
+* **Money in and money out are separate columns**, and flattening the table
+  destroys which one a figure sat in. The sign therefore comes from the chain:
+  `amount = this balance - the previous balance`.
+* **The page footer repeats balances** ("Current Balance 3,205.MYR 48"). Those
+  figures sit between the last row and the cents block, and counting them as
+  transaction figures shifts every later pairing by one. The footer is cut off.
+
+Nothing is guessed. If the ringgit and cents counts disagree, the rows are
+returned unparsed rather than paired up hopefully, because a silent off-by-one
+here would misstate every amount on the statement.
 """
 
 import re
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 from ..models import Txn, money
 
-ROW_START = re.compile(r"(?=\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b)")
+#: `05 Dec 2026` and `01/11/2026`, at the start of a row.
+_DATE_TEXT = re.compile(r"\b(\d{1,2})\s+([A-Za-z]{3})[a-z]*\s+(\d{4})\b")
+_DATE_SLASH = re.compile(r"\b(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})\b")
 
-_DATE = re.compile(r"\b(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})\b")
+ROW_START = re.compile(
+    r"(?=\b\d{1,2}\s+[A-Za-z]{3}[a-z]*\s+\d{4}\b|\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b)"
+)
 
-#: Money, tolerating the break the renderer inserts before the cents. The `\s*`
-#: after the decimal point is the entire point of this pattern.
-_MONEY = re.compile(r"(?P<whole>\d[\d,]*)\.\s*(?P<cents>\d{2})\b")
+#: A ringgit figure with its decimal point but no cents: `3,276.`
+_RINGGIT = re.compile(r"\b(\d[\d,]*)\.(?!\d)")
 
-#: Some rows mark direction explicitly. Used only for the first row, where there
-#: is no previous balance to derive the sign from.
+#: Money, with the cents attached or a line break away. The `\s*` is the point.
+_MONEY_INLINE = re.compile(r"(?P<whole>\d[\d,]*)\.\s*(?P<cents>\d{2})\b")
+
+#: The block of deferred cents at the foot of the page.
+_CENTS_BLOCK = re.compile(r"^(?:MYR\s+\d{2}\s*)+$")
+_CENTS_VALUE = re.compile(r"MYR\s+(\d{2})")
+
+#: Where the transaction table stops and the account summary begins. Figures
+#: below this line are repeated balances, not transactions.
+_FOOTER = re.compile(
+    r"^\s*(SA STATEMENT|Protected by PIDM|Current Balance|Available Balance"
+    r"|Account Type|Account Status|Account Holder|Account Details as at)",
+    re.I,
+)
+
 _DEBIT_MARK = re.compile(r"\b(DR|DEBIT|WITHDRAWAL)\b", re.I)
 _CREDIT_MARK = re.compile(r"\b(CR|CREDIT|DEPOSIT)\b", re.I)
 
 ONE_RINGGIT = Decimal("1.00")
 
+_MONTHS = {
+    m: i
+    for i, m in enumerate(
+        ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1
+    )
+}
 
-def _value(match: re.Match) -> Decimal:
-    return money(f"{match.group('whole')}.{match.group('cents')}")
+
+def _read_date(chunk: str) -> date | None:
+    match = _DATE_TEXT.search(chunk)
+    if match:
+        day, month, year = match.group(1), match.group(2).lower(), match.group(3)
+        if month in _MONTHS:
+            try:
+                return date(int(year), _MONTHS[month], int(day))
+            except ValueError:
+                return None
+    match = _DATE_SLASH.search(chunk)
+    if match:
+        day, month, year = (int(part) for part in match.groups())
+        if year < 100:
+            year += 2000
+        try:
+            return date(year, month, day)
+        except ValueError:
+            return None
+    return None
+
+
+def _split_body_and_cents(text: str) -> tuple[str, list[str]]:
+    """Separate the transaction table from the deferred cents block.
+
+    Returns (body text, cents values). An empty cents list means this statement
+    uses the inline layout.
+    """
+    lines = text.splitlines()
+
+    first_row = next((i for i, line in enumerate(lines) if _read_date(line)), None)
+    if first_row is None:
+        return text, []
+
+    # The footer is the first summary heading AFTER the rows start. Searching
+    # from the top would match a heading printed above the table.
+    footer_at = next(
+        (i for i in range(first_row + 1, len(lines)) if _FOOTER.match(lines[i])), len(lines)
+    )
+
+    cents: list[str] = []
+    for line in lines[footer_at:]:
+        if _CENTS_BLOCK.match(line.strip()):
+            cents += _CENTS_VALUE.findall(line)
+
+    return "\n".join(lines[:footer_at]), cents
 
 
 def parse(text: str, source: str = "BANK") -> tuple[list[Txn], list[str]]:
-    """Statement text in, (rows, unparsed chunks) out.
+    """Statement text in, (rows, unparsed chunks) out, oldest first."""
+    body, cents = _split_body_and_cents(text)
+    chunks = [c.strip() for c in ROW_START.split(body) if _read_date(c)]
+    if not chunks:
+        return [], [c for c in ROW_START.split(body) if c.strip()]
 
-    Rows come back in statement order with `seq` set, because the balance chain
-    is only meaningful in order and the dates alone do not establish it: several
-    transactions share one date.
+    if cents:
+        figures, problem = _pair_deferred_cents(chunks, cents)
+        if problem:
+            return [], [problem] + chunks
+    else:
+        figures = [
+            [money(f"{m.group('whole')}.{m.group('cents')}") for m in _MONEY_INLINE.finditer(c)]
+            for c in chunks
+        ]
+
+    return _build(chunks, figures, source)
+
+
+def _pair_deferred_cents(
+    chunks: list[str], cents: list[str]
+) -> tuple[list[list[Decimal]], str]:
+    """Attach the footer's cents to the rows' ringgit, positionally.
+
+    Returns (figures per row, "") or ([], why it was refused). Refusing is the
+    whole point: pairing mismatched counts would shift every figure on the
+    statement by one and the report would look entirely plausible.
     """
-    chunks = [c.strip() for c in ROW_START.split(text) if _DATE.search(c)]
+    per_chunk = [_RINGGIT.findall(chunk) for chunk in chunks]
+    total = sum(len(group) for group in per_chunk)
+    if total != len(cents):
+        return [], (
+            f"refused: {total} ringgit figures in the rows but {len(cents)} cents "
+            f"in the footer block. Pairing them would misstate every amount."
+        )
+
+    supply = iter(cents)
+    figures: list[list[Decimal]] = []
+    for group in per_chunk:
+        figures.append([money(f"{whole}.{next(supply)}") for whole in group])
+    return figures, ""
+
+
+def _build(
+    chunks: list[str], figures: list[list[Decimal]], source: str
+) -> tuple[list[Txn], list[str]]:
+    """Turn paired figures into rows, oldest first, signs from the chain."""
+    # Statements print newest first. The balance chain is only meaningful in the
+    # other direction, and `seq` has to agree with it.
+    order = list(range(len(chunks)))
+    dates = [_read_date(chunks[i]) for i in order]
+    if len(dates) > 1 and dates[0] and dates[-1] and dates[0] > dates[-1]:
+        order.reverse()
 
     rows: list[Txn] = []
     unparsed: list[str] = []
     previous_balance: Decimal | None = None
 
-    for position, chunk in enumerate(chunks):
-        date_match = _DATE.search(chunk)
-        amounts = list(_MONEY.finditer(chunk))
-        if not date_match or not amounts:
+    for position, index in enumerate(order):
+        chunk = chunks[index]
+        values = figures[index]
+        when = _read_date(chunk)
+        if when is None or not values:
             unparsed.append(chunk)
             continue
 
-        day, month, year = (int(part) for part in date_match.groups())
-        if year < 100:
-            year += 2000
-        try:
-            when = datetime(year, month, day).date()
-        except ValueError:
-            unparsed.append(chunk)
-            continue
-
-        # Last token is the closing balance; the one before it is the amount.
-        balance = _value(amounts[-1])
-        parsed = _value(amounts[-2]) if len(amounts) >= 2 else None
-
-        amount, note = _settle_amount(chunk, parsed, balance, previous_balance)
+        balance = values[-1]
+        stated = values[-2] if len(values) >= 2 else None
+        amount, note = _settle_amount(chunk, stated, balance, previous_balance)
         if amount is None:
             unparsed.append(chunk)
             continue
 
-        spans = [date_match.span(), amounts[-1].span()]
-        if len(amounts) >= 2:
-            spans.append(amounts[-2].span())
-        remaining = chunk
-        for span in sorted(spans, key=lambda s: -s[0]):
-            remaining = remaining[: span[0]] + " " + remaining[span[1] :]
-        description = " ".join(remaining.split())
-
         rows.append(
             Txn(
                 date=when,
-                description=description or "(no description)",
+                description=_describe(chunk),
                 amount=amount,
                 source=source,
                 balance=balance,
@@ -108,52 +220,69 @@ def parse(text: str, source: str = "BANK") -> tuple[list[Txn], list[str]]:
     return rows, unparsed
 
 
+def _describe(chunk: str) -> str:
+    """Whatever is left once the date and every figure is cut out.
+
+    On this export that leaves the transaction type, the counterparty account
+    number and the counterparty NAME — which is what makes OWN_TRANSFER
+    detection possible at all, since a name is the only evidence that an inflow
+    is the account holder's own money.
+    """
+    text = _DATE_TEXT.sub(" ", chunk)
+    text = _DATE_SLASH.sub(" ", text)
+    # Ringgit-only figures FIRST. Run the other way round, the inline pattern
+    # reads a deferred-cents pair like "0.     29." as the single figure
+    # "0.29" and leaves the trailing dot behind in the description.
+    text = _RINGGIT.sub(" ", text)
+    text = _MONEY_INLINE.sub(" ", text)
+    # Any lone punctuation the figures left behind.
+    text = re.sub(r"(?<!\w)[.,](?!\w)", " ", text)
+    return " ".join(text.split()) or "(no description)"
+
+
 def _settle_amount(
     chunk: str,
-    parsed: Decimal | None,
+    stated: Decimal | None,
     balance: Decimal,
     previous_balance: Decimal | None,
 ) -> tuple[Decimal | None, str]:
-    """Decide the row's amount, and say so when the cents were repaired.
-
-    Returns (amount, note). `None` means the row could not be settled at all and
-    belongs in the unparsed list rather than in the totals.
-    """
+    """Decide the row's amount, and say so when the chain had to supply it."""
     if previous_balance is None:
-        # First row of the statement: no chain yet, so the explicit direction
-        # marker is all there is. Without one, assume money out, which is the
-        # safe default for the same reason as in the e-wallet parser.
-        if parsed is None:
+        # Opening row: no chain yet, so an explicit direction marker is all there
+        # is. Without one, assume money out — a spend wrongly called an inflow
+        # quietly understates the total, which is the failure that hides.
+        if stated is None:
             return None, ""
         if _CREDIT_MARK.search(chunk) and not _DEBIT_MARK.search(chunk):
-            return parsed, ""
-        return -parsed, ""
+            return stated, ""
+        return -stated, ""
 
     derived = balance - previous_balance
 
-    if parsed is None:
-        # Only one money token on the row: the amount never made it out of the
-        # renderer. The chain is the only source, so take it and say so.
+    if stated is None:
         return derived, "amount taken from the balance chain"
 
-    if abs(derived) == parsed:
-        # The figure parsed cleanly; the chain only supplied the sign.
+    if abs(derived) == stated:
+        # Figure read cleanly; the chain supplied only the sign.
         return derived, ""
 
-    if abs(abs(derived) - parsed) < ONE_RINGGIT:
-        # Same ringgit, different cents: the rendering defect this module exists
-        # for. Repair the cents from the chain.
-        return derived, f"cents repaired from the balance chain (read as {parsed})"
+    if abs(abs(derived) - stated) < ONE_RINGGIT:
+        return derived, f"cents repaired from the balance chain (read as {stated})"
 
-    # A whole ringgit or more apart. Not a rendering defect. Keep what the
-    # statement said and let BALANCE_MISMATCH report the break.
+    # A whole ringgit or more apart is a missing row, not a rendering defect.
+    # Keep the statement's own figure so BALANCE_MISMATCH reports the break;
+    # taking the chain's figure instead would leave that check unable to fire.
     direction = -1 if derived < 0 else 1
-    return direction * parsed, f"disagrees with the balance chain by {abs(derived) - parsed}"
+    return direction * stated, f"disagrees with the balance chain by {abs(derived) - stated}"
 
 
 def looks_like_bank_pdf(text: str) -> bool:
-    """Routing fingerprint: dated rows with a running balance and no wallet types."""
-    head = text[:6000]
-    squashed = re.sub(r"[^a-z]", "", head.lower())
-    has_balance_column = "balance" in squashed or "penyata" in squashed
-    return bool(ROW_START.split(head)[1:]) and has_balance_column
+    """Routing fingerprint: dated rows, and either a balance column or the
+    deferred cents block that only this layout produces."""
+    body, cents = _split_body_and_cents(text)
+    if not any(_read_date(c) for c in ROW_START.split(body)):
+        return False
+    if cents:
+        return True
+    squashed = re.sub(r"[^a-z]", "", text[:6000].lower())
+    return "balance" in squashed or "penyata" in squashed
