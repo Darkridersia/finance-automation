@@ -24,19 +24,41 @@ def build_parser() -> argparse.ArgumentParser:
         "--statements",
         nargs="+",
         type=Path,
-        default=sorted(Path("data/sample").glob("*_statement.csv")),
-        help="statement CSVs (default: the sample data)",
+        default=None,
+        help="statement CSVs (default: the sample data, unless --pdf or --from-drive)",
     )
     parser.add_argument(
         "--ledger",
         type=Path,
-        default=Path("data/sample/ledger.csv"),
-        help="hand-kept ledger CSV",
+        default=None,
+        help="hand-kept ledger CSV (default: the sample ledger, unless --pdf or --from-drive)",
     )
     parser.add_argument(
         "--no-ledger",
         action="store_true",
         help="statement-only mode: skip the three checks that need a ledger",
+    )
+    parser.add_argument(
+        "--pdf",
+        nargs="+",
+        type=Path,
+        default=[],
+        help="statement PDFs; the layout is detected, passwords come from the environment",
+    )
+    parser.add_argument(
+        "--from-drive",
+        action="store_true",
+        help="download the PDFs in $GDRIVE_INBOX_FOLDER_ID and reconcile those",
+    )
+    parser.add_argument(
+        "--show-unparsed",
+        action="store_true",
+        help="print the rows no parser could read (statement text; local use only)",
+    )
+    parser.add_argument(
+        "--dump-text",
+        type=Path,
+        help="write each PDF's extracted text here and stop, for tuning a parser",
     )
     parser.add_argument("--out", type=Path, default=Path("output"))
     parser.add_argument(
@@ -47,18 +69,111 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _collect_pdfs(args) -> list[Path]:
+    """Every PDF this run should read: the ones named, plus the Drive inbox."""
+    paths = list(args.pdf)
+    if args.from_drive:
+        from .sources import drive
+
+        # Downloads land outside `output/`, which is rewritten every run, and
+        # outside the repository tree, which is public. Real statements must not
+        # end up anywhere `git add` can reach them.
+        inbox = args.out.parent / "inbox"
+        pulled = drive.pull(inbox)
+        print(f"  {len(pulled)} PDFs downloaded from Drive into {inbox}")
+        paths += pulled
+    return paths
+
+
+def _dump_text(paths: list[Path], target: Path) -> int:
+    """Write what came out of each PDF, so a parser can be tuned against it.
+
+    The output contains real statement text. It is written where the caller
+    asked and nowhere else, and is never uploaded or committed.
+    """
+    from .sources import pdfs
+
+    target.mkdir(parents=True, exist_ok=True)
+    for path in paths:
+        for source in ("EWALLET", "BANK", ""):
+            try:
+                text = pdfs.extract_text(path, pdfs.password_for(source) if source else "")
+                break
+            except pdfs.PdfUnreadable as error:
+                reason = str(error)
+                text = ""
+        if not text:
+            print(f"  {path.name}: {reason}")
+            continue
+        written = target / f"{path.stem}.txt"
+        written.write_text(text, encoding="utf-8")
+        print(f"  {path.name} -> {written} ({len(text)} characters)")
+    return 0
+
+
 def run(args) -> int:
     import os
 
-    statement, internal, cross_file_dupes = load_statements(args.statements)
+    pdf_paths = _collect_pdfs(args)
+
+    if args.dump_text:
+        if not pdf_paths:
+            print("  --dump-text needs --pdf or --from-drive")
+            return 2
+        return _dump_text(pdf_paths, args.dump_text)
+
+    csv_paths = args.statements
+    if csv_paths is None:
+        # The sample data is the default only when nothing else was supplied.
+        # Mixing it into a real run would plant invented rows in real totals.
+        csv_paths = [] if pdf_paths else sorted(Path("data/sample").glob("*_statement.csv"))
+
+    statement, internal, cross_file_dupes = load_statements(csv_paths)
+
+    unparsed: list[str] = []
+    if pdf_paths:
+        from .sources import route
+
+        try:
+            pdf_kept, pdf_internal, pdf_dupes, unparsed = route.load_pdfs(pdf_paths)
+        except (route.Unrecognised, route.pdfs.PdfUnreadable) as error:
+            # Exit non-zero rather than reconciling whatever did read. A partial
+            # statement produces a confident report over an incomplete month,
+            # which is worse than no report.
+            print(f"  ERROR: {error}")
+            return 1
+        statement += pdf_kept
+        internal += pdf_internal
+        cross_file_dupes += pdf_dupes
+        print(f"  {len(pdf_paths)} PDFs read")
+
+    if unparsed:
+        # Loud on purpose. An unparsed row is a transaction missing from every
+        # total, and a quiet count here is how a reconciliation tool comes to
+        # report a clean month it never actually read.
+        print(f"  WARNING: {len(unparsed)} rows could not be parsed and are NOT in the totals")
+        if args.show_unparsed:
+            # Behind a flag because this prints statement text verbatim, and a
+            # scheduled run's log is readable by anyone who can read the
+            # repository. The count above is safe to print anywhere; the rows
+            # are not.
+            for chunk in unparsed:
+                print(f"    ? {' '.join(chunk.split())[:120]}")
+        else:
+            print("    (re-run locally with --show-unparsed to see which rows)")
+
     print(f"  {len(statement)} statement rows")
     print(f"  {len(internal)} internal rows filtered (reloads, cash in/out, interest)")
     print(f"  {len(cross_file_dupes)} rows repeated across exports, dropped")
 
+    ledger_path = args.ledger
+    if ledger_path is None:
+        ledger_path = None if pdf_paths else Path("data/sample/ledger.csv")
+
     ledger: list[Txn] = []
-    has_ledger = not args.no_ledger and args.ledger and args.ledger.exists()
+    has_ledger = not args.no_ledger and ledger_path is not None and ledger_path.exists()
     if has_ledger:
-        ledger = read_ledger(args.ledger)
+        ledger = read_ledger(ledger_path)
         print(f"  {len(ledger)} ledger rows")
     else:
         print("  no ledger: statement-only checks")
@@ -97,6 +212,8 @@ def run(args) -> int:
         duplicate_count=len(cross_file_dupes),
         usage=usage,
         has_ledger=has_ledger,
+        unparsed_count=len(unparsed),
+        real_data=bool(pdf_paths),
     )
 
     by_kind: dict[str, int] = {}
