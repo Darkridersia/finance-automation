@@ -217,3 +217,42 @@ def test_fuzzy_merchant_matching():
     assert reconcile.same_merchant("GRAB* RIDE MY", "Grab ride to office")
     assert reconcile.same_merchant("NG POH HIN BARBER", "Barber")
     assert not reconcile.same_merchant("SHOPEE MY", "Shell Select petrol")
+
+
+# --- own transfers ---------------------------------------------------------
+
+
+def test_an_outbound_transfer_to_yourself_is_not_spending():
+    """The direction that was missed. Money sent to your own account is not
+    spend, and counting it overstates what you spent — here RM108 against a
+    true RM8."""
+    from reconbot import categorise
+
+    rows = [
+        txn(5, "DUITNOW TO ACCOUNT 261039026 ACCOUNT_OWNER Fund Transfer", "-100.00"),
+        txn(5, "NG POH HIN BARBER", "-8.00"),
+    ]
+    categorise.detect_own_transfers(rows, "ACCOUNT_OWNER")
+
+    assert rows[0].category == "OWN_TRANSFER"
+    assert rows[0].is_spend is False
+    assert sum(r.amount for r in rows if r.is_spend) == money("-8.00")
+
+
+def test_an_inbound_transfer_from_yourself_is_not_income():
+    from reconbot import categorise
+
+    rows = [txn(5, "DUITNOW FROM ACCOUNT ACCOUNT_OWNER", "600.00")]
+    categorise.detect_own_transfers(rows, "ACCOUNT_OWNER")
+    assert rows[0].category == "OWN_TRANSFER"
+
+
+def test_a_hand_typed_category_beats_the_name_match():
+    """The ledger was written by someone who knew which account it went to."""
+    from reconbot import categorise
+
+    rows = [
+        txn(5, "ACCOUNT_OWNER rent share", "-900.00", category="BILLS", category_by="manual")
+    ]
+    categorise.detect_own_transfers(rows, "ACCOUNT_OWNER")
+    assert rows[0].category == "BILLS"
