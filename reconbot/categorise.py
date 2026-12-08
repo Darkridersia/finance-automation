@@ -155,14 +155,27 @@ def categorise_with_ai(txns: list[Txn]) -> tuple[int, dict]:
 
 
 def detect_own_transfers(txns: list[Txn], holder_name: str) -> None:
-    """An inflow carrying the account holder's own name is their own money moving
-    between their own accounts. Counting it as income is a real and non-obvious
-    bug in naive personal-finance tooling."""
+    """A transaction carrying the account holder's own name is their own money
+    moving between their own accounts.
+
+    BOTH directions. An inflow counted as income is the well-known version of
+    this bug, and it inflates every figure that matters. The outflow is the same
+    mistake pointing the other way and is just as wrong: money sent to your own
+    account is not spending, and counting it overstates what you spent. On a
+    statement whose only two debits are a RM100 transfer to yourself and a RM8
+    payment, treating the transfer as spend reports RM108 of spending where RM8
+    is the truth.
+
+    A category typed by hand in the ledger wins, because it was entered by
+    someone who knew which account the money went to.
+    """
     if not holder_name:
         return
     needle = holder_name.strip().upper()
     for txn in txns:
-        if txn.amount > 0 and needle in txn.description.upper():
+        if txn.category_by == "manual":
+            continue
+        if needle and needle in txn.description.upper():
             txn.category = "OWN_TRANSFER"
             txn.category_by = "rule"
 

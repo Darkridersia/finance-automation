@@ -191,9 +191,15 @@ FOOD · BILLS · TRANSPORT · PERSONAL · LIFESTYLE · BIG_PLANNED
 PASS_THROUGH · CLAIM · OWN_TRANSFER · UNCLASSIFIED
 ```
 
-**`OWN_TRANSFER`** is the one most tools get wrong. An inflow carrying the account
-holder's own name is their own money moving between their own accounts — not
-income. Counting it as income inflates every figure that matters.
+**`OWN_TRANSFER`** is the one most tools get wrong, in both directions. A
+transaction carrying the account holder's own name is their own money moving
+between their own accounts.
+
+The inflow is the known half: counted as income, it inflates every figure that
+matters. The outflow is the same mistake pointing the other way and is just as
+wrong — money sent to your own account is not spending. On a statement whose
+only two debits are a RM100 transfer to yourself and a RM8 payment, treating the
+transfer as spend reports RM108 of spending where RM8 is the truth.
 
 Set `ACCOUNT_HOLDER_NAME` to enable the check. It is configuration, never data,
 so no real name lives in this repository.
