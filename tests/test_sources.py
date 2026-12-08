@@ -265,3 +265,29 @@ def test_a_deferred_cents_row_with_no_figures_left_is_clean():
 def test_day_month_year_text_dates_parse():
     rows, _ = bank_pdf.parse(DEFERRED_CENTS_TEXT)
     assert rows[0].date == date(2026, 11, 30)
+
+
+# --- routing ---------------------------------------------------------------
+
+
+def test_a_bank_statement_is_not_taken_by_the_ewallet_parser():
+    """It was. A bank statement headed "Account Details and Transaction History"
+    matched a fingerprint of "transaction history", went to the e-wallet parser,
+    and came back with zero rows AND zero complaints — so the run reconciled
+    nothing, found no exceptions and filed a report saying all was well.
+    """
+    assert not tng.looks_like_tng(DEFERRED_CENTS_TEXT)
+    assert bank_pdf.has_deferred_cents(DEFERRED_CENTS_TEXT)
+
+
+def test_an_ewallet_statement_is_not_taken_by_the_bank_parser():
+    """The mirror image: the bank's remaining fingerprint is a Balance column,
+    which the e-wallet export also has."""
+    assert tng.looks_like_tng(EWALLET_TEXT)
+    assert not bank_pdf.has_deferred_cents(EWALLET_TEXT)
+
+
+def test_the_ewallet_fingerprint_needs_a_marker_and_a_dated_row():
+    """Either alone is too weak to route on."""
+    assert not tng.looks_like_tng("DuitNow QR mentioned in a covering letter")
+    assert not tng.looks_like_tng("01/11/2026 some other statement entirely")

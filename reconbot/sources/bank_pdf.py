@@ -276,6 +276,16 @@ def _settle_amount(
     return direction * stated, f"disagrees with the balance chain by {abs(derived) - stated}"
 
 
+def has_deferred_cents(text: str) -> bool:
+    """True when the page carries the footer block of `MYR nn` cents values.
+
+    The single unambiguous fingerprint available to the router: no other layout
+    here produces it. A "Balance" column is not unambiguous — the e-wallet
+    export has one too.
+    """
+    return bool(_split_body_and_cents(text)[1])
+
+
 def looks_like_bank_pdf(text: str) -> bool:
     """Routing fingerprint: dated rows, and either a balance column or the
     deferred cents block that only this layout produces."""

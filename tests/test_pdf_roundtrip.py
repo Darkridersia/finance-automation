@@ -111,3 +111,17 @@ def test_an_unrecognised_layout_is_refused_not_guessed(tmp_path):
     odd.write_bytes(build_pdf(["Dear customer", "Your policy renews soon."]))
     with pytest.raises(route.Unrecognised):
         route.read_pdf(odd)
+
+
+def test_a_statement_that_parses_to_nothing_is_refused(tmp_path):
+    """The quietest failure available: a PDF that routes to a parser which finds
+    no rows and reports no problems. The run then reconciles zero rows, finds
+    zero exceptions, and files a report saying nothing is wrong.
+    """
+    pdf = tmp_path / "ewallet_statement.pdf"
+    # Carries an e-wallet marker and a dated row, so it routes — but the row has
+    # no amount, so the parser yields nothing usable.
+    pdf.write_bytes(build_pdf(["tngdigital.com.my", "01/11/2026 DuitNow QR with no amount"]))
+
+    with pytest.raises(route.Unrecognised, match="NO rows"):
+        route.read_pdf(pdf)
