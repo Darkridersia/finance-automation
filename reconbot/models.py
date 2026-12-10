@@ -6,7 +6,7 @@ float equality on money is the classic bug in this domain: 0.1 + 0.2 != 0.3.
 
 from dataclasses import dataclass, field
 from datetime import date
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 # Every category a transaction may carry. The AI step may return nothing else;
 # anything off this list becomes UNCLASSIFIED rather than a guess.
@@ -53,7 +53,13 @@ def money(value) -> Decimal:
     if not text or text == "-":
         return Decimal("0.00")
 
-    amount = Decimal(text).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+    try:
+        amount = Decimal(text).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        # Still stops the run — a figure nobody can read must not be guessed at
+        # or silently zeroed. It just says which value, instead of surfacing as
+        # a traceback pointing here with no sign of the row that caused it.
+        raise ValueError(f"not an amount: {value!r}") from None
     return -amount if negative else amount
 
 
