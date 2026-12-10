@@ -229,7 +229,7 @@ def test_an_outbound_transfer_to_yourself_is_not_spending():
     from reconbot import categorise
 
     rows = [
-        txn(5, "DUITNOW TO ACCOUNT 261039026 ACCOUNT_OWNER Fund Transfer", "-100.00"),
+        txn(5, "DUITNOW TO ACCOUNT 900000001 ACCOUNT_OWNER Fund Transfer", "-100.00"),
         txn(5, "NG POH HIN BARBER", "-8.00"),
     ]
     categorise.detect_own_transfers(rows, "ACCOUNT_OWNER")
@@ -256,3 +256,101 @@ def test_a_hand_typed_category_beats_the_name_match():
     ]
     categorise.detect_own_transfers(rows, "ACCOUNT_OWNER")
     assert rows[0].category == "BILLS"
+
+
+def test_a_figure_that_cannot_be_read_says_which_one():
+    """It still stops the run — a money figure nobody can read must not be
+    guessed at or silently zeroed. It just names the value instead of raising
+    InvalidOperation from inside Decimal with no sign of the offending row."""
+    with pytest.raises(ValueError, match="not an amount"):
+        money("1.2.3")
+
+
+# --- what leaves the machine -----------------------------------------------
+
+
+def test_the_model_never_sees_an_account_number():
+    """The README promises merchant names only. The bank parser deliberately
+    keeps the counterparty account number in the description, so the strip has
+    to happen at the point of departure."""
+    from reconbot import categorise
+
+    assert categorise.for_model("DUITNOW 900000001 KOPITIAM") == "DUITNOW KOPITIAM"
+    assert categorise.for_model("7-ELEVEN") == "7-ELEVEN", "short digits are part of names"
+
+
+def test_a_transfer_is_settled_before_the_model_is_asked():
+    """A transfer row carries the counterparty's NAME, which the model is
+    promised it will never see. OPAQUE settles those rows first, so the promise
+    holds by construction rather than by filtering afterwards."""
+    from reconbot import categorise
+
+    rows = [txn(5, "DUITNOW TO ACCOUNT 900000001 FRIEND_A SALARY NOV'26", "600.00")]
+    categorise.apply_rules(rows)
+
+    assert rows[0].category == "UNCLASSIFIED"
+    assert rows[0].category_by == "none"
+    pending = [t for t in rows if not t.category]
+    assert pending == [], "a settled row is never put in the model's batch"
+
+
+def test_unreadable_json_from_the_model_does_not_kill_the_run(monkeypatch):
+    """This parse sat outside the try that exists so the run survives any API
+    failure. A truncated reply killed it after the statements had been read, so
+    no report was written at all."""
+    import sys
+    import types
+
+    from reconbot import categorise
+
+    class _Response:
+        content = [types.SimpleNamespace(text="{ not json at all")]
+        usage = types.SimpleNamespace(input_tokens=1, output_tokens=1)
+
+    fake = types.ModuleType("anthropic")
+    fake.Anthropic = lambda: types.SimpleNamespace(
+        messages=types.SimpleNamespace(create=lambda **kw: _Response())
+    )
+    monkeypatch.setitem(sys.modules, "anthropic", fake)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-a-real-one")
+
+    rows = [txn(5, "SOME NEW CAFE", "-12.00")]
+    labelled, _ = categorise.categorise_with_ai(rows)
+
+    assert labelled == 0
+    assert rows[0].category == "UNCLASSIFIED"
+    assert rows[0].category_by == "none"
+
+
+# --- own transfers, name matching ------------------------------------------
+
+
+def test_a_short_holder_name_does_not_match_inside_a_longer_word():
+    """NG is among the commonest surnames in Malaysia. As a plain substring it
+    sits inside NGON KEE RESTAURANT, and that row would leave the spending
+    total with nothing said — the direction of error nobody queries."""
+    from reconbot import categorise
+
+    rows = [
+        txn(5, "NGON KEE RESTAURANT", "-45.00"),
+        txn(5, "DUITNOW TO ACCOUNT 900000001 NG Fund Transfer", "-300.00"),
+    ]
+    categorise.detect_own_transfers(rows, "NG")
+
+    assert rows[0].category != "OWN_TRANSFER"
+    assert rows[0].is_spend is True
+    assert rows[1].category == "OWN_TRANSFER"
+    assert sum(r.amount for r in rows if r.is_spend) == money("-45.00")
+
+
+def test_a_keyword_rule_beats_the_name_match():
+    """A rule matched a real merchant, and a merchant is not an account of
+    yours."""
+    from reconbot import categorise
+
+    rows = [txn(5, "SHELL SIA KIANG", "-80.00")]
+    categorise.apply_rules(rows)
+    categorise.detect_own_transfers(rows, "SIA")
+
+    assert rows[0].category == "TRANSPORT"
+    assert rows[0].is_spend is True

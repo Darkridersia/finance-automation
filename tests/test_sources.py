@@ -162,20 +162,20 @@ DEFERRED_CENTS_TEXT = """Account Details and Transaction History
 Date Transaction Details Money In Money Out Balance
 05 Dec 2026
 DUITNOW TO ACCOUNT
-261039026
+900000001
 ACCOUNT_OWNER
 Fund Transfer
     200.   1,500.
 05 Dec 2026
 DUITNOW TO ACCOUNT
-442960293
+900000002
 EMPLOYER_X SDN. BHD.
 SALARY NOV'26
   1,650.     1,700.
 30 Nov 2026 CREDIT INTEREST   0.     50.
 30 Nov 2026
 DUITNOW TO ACCOUNT
-440826312
+900000003
 FRIEND_A
 Fund transfer
   9.     49.
@@ -291,3 +291,128 @@ def test_the_ewallet_fingerprint_needs_a_marker_and_a_dated_row():
     """Either alone is too weak to route on."""
     assert not tng.looks_like_tng("DuitNow QR mentioned in a covering letter")
     assert not tng.looks_like_tng("01/11/2026 some other statement entirely")
+
+
+# --- the same layout, across two pages --------------------------------------
+
+#: Every page of the real export carries its OWN footer and its own cents block.
+#: Cutting at the first summary heading drops page two's transactions entirely,
+#: so this is the shape that has to work.
+#:
+#: Invented figures, chain consistent oldest first: 68.95 - 10.00 = 58.95,
+#: - 9.00 = 49.95, + 0.05 = 50.00, + 1,650.25 = 1,700.25, - 200.00 = 1,500.25.
+TWO_PAGE_TEXT = """Account Details and Transaction History
+Date Transaction Details Money In Money Out Balance
+05 Dec 2026
+DUITNOW TO ACCOUNT
+900000001
+ACCOUNT_OWNER
+Fund Transfer
+    200.   1,500.
+05 Dec 2026
+DUITNOW TO ACCOUNT
+900000002
+EMPLOYER_X SDN. BHD.
+SALARY NOV'26
+  1,650.     1,700.
+30 Nov 2026 CREDIT INTEREST   0.     50.
+30 Nov 2026
+DUITNOW TO ACCOUNT
+900000003
+FRIEND_A
+Fund transfer
+  9.     49.
+SA STATEMENT
+Protected by PIDM up to RM250,000 for each depositor
+Current Balance
+  1,500.MYR 25
+Available Balance
+  1,500.MYR 25
+Account Holder
+ACCOUNT_OWNER
+MYR 00 MYR 25
+MYR 25 MYR 25
+MYR 05 MYR 00
+MYR 00 MYR 95
+Account Details and Transaction History
+Date Transaction Details Money In Money Out Balance
+30 Oct 2026
+DUITNOW TO ACCOUNT
+900000004
+MERCHANT_B
+Purchase
+   10.      58.
+29 Oct 2026 OPENING DEPOSIT   20.     68.
+SA STATEMENT
+Protected by PIDM up to RM250,000 for each depositor
+Current Balance
+  1,500.MYR 25
+Account Holder
+ACCOUNT_OWNER
+MYR 00 MYR 95
+MYR 00 MYR 95
+"""
+
+
+def test_page_twos_transactions_are_not_dropped():
+    """They were. The footer heading that ends the table is reprinted on every
+    page, so cutting at the first one threw page two away and the cents counts
+    then disagreed, refusing the whole statement."""
+    rows, unparsed = bank_pdf.parse(TWO_PAGE_TEXT)
+    assert unparsed == []
+    assert len(rows) == 6
+
+
+def test_cents_pair_within_their_own_page():
+    """Each page contributes its own ringgit and its own cents, in the same
+    order, so positional pairing still lines up across the join."""
+    rows, _ = bank_pdf.parse(TWO_PAGE_TEXT)
+    assert [r.balance for r in rows] == [
+        money("68.95"),
+        money("58.95"),
+        money("49.95"),
+        money("50.00"),
+        money("1700.25"),
+        money("1500.25"),
+    ]
+
+
+def test_the_chain_reconciles_across_the_page_join():
+    """The oldest row has no chain behind it, so its direction comes from the
+    marker in its own text — DEPOSIT, here. Every row after it is signed by the
+    chain, the page join included."""
+    rows, _ = bank_pdf.parse(TWO_PAGE_TEXT)
+    assert [r.amount for r in rows] == [
+        money("20.00"),
+        money("-10.00"),
+        money("-9.00"),
+        money("0.05"),
+        money("1650.25"),
+        money("-200.00"),
+    ]
+
+
+def test_every_pages_footer_balances_stay_out_of_the_figures():
+    """Two pages means the repeated "Current Balance 1,500.MYR 25" appears
+    twice. Counted as transaction figures, either copy shifts every later
+    pairing by one and every amount comes out wrong while looking plausible."""
+    _, cents = bank_pdf._split_body_and_cents(TWO_PAGE_TEXT)
+    assert len(cents) == 12, "8 from page one, 4 from page two"
+    assert bank_pdf.has_deferred_cents(TWO_PAGE_TEXT)
+
+
+def test_a_timestamp_in_the_footer_is_not_the_next_page():
+    """The real footer prints "Account Details as at" above a timestamp of its
+    own. Read as the start of another page, it puts the cents block into the
+    body, and the statement then parses to no rows at all — which is how this
+    broke once already."""
+    with_timestamp = DEFERRED_CENTS_TEXT.replace(
+        "Account Holder\nACCOUNT_OWNER\n",
+        "Account Holder\nACCOUNT_OWNER\nAccount Details as at\n05 Dec 2026 11:24:51 pm\n",
+    )
+    assert "Account Details as at" in with_timestamp, "fixture edit must apply"
+
+    rows, unparsed = bank_pdf.parse(with_timestamp)
+    assert unparsed == []
+    assert len(rows) == 4
+    assert rows[-1].balance == money("1500.25")

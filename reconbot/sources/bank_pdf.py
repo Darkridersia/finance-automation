@@ -109,6 +109,14 @@ def _split_body_and_cents(text: str) -> tuple[str, list[str]]:
 
     Returns (body text, cents values). An empty cents list means this statement
     uses the inline layout.
+
+    EVERY page carries its own footer and its own cents block, so this cannot
+    simply cut at the first summary heading and keep the rest: on a two-page
+    statement that drops page two's transactions entirely. It walks the whole
+    text instead, switching between table and footer and back again, and
+    collects the cents from each footer in document order. Pairing stays correct
+    across pages because each page contributes its own ringgit and its own cents
+    in the same order.
     """
     lines = text.splitlines()
 
@@ -116,18 +124,34 @@ def _split_body_and_cents(text: str) -> tuple[str, list[str]]:
     if first_row is None:
         return text, []
 
-    # The footer is the first summary heading AFTER the rows start. Searching
-    # from the top would match a heading printed above the table.
-    footer_at = next(
-        (i for i in range(first_row + 1, len(lines)) if _FOOTER.match(lines[i])), len(lines)
-    )
-
+    body: list[str] = []
     cents: list[str] = []
-    for line in lines[footer_at:]:
-        if _CENTS_BLOCK.match(line.strip()):
-            cents += _CENTS_VALUE.findall(line)
+    in_footer = False
+    after_heading = False
 
-    return "\n".join(lines[:footer_at]), cents
+    for position, line in enumerate(lines):
+        # A summary heading closes the table; a dated row opens the one on the
+        # following page. Headings above the first row are page furniture, not a
+        # footer.
+        is_heading = position > first_row and bool(_FOOTER.match(line))
+        if is_heading:
+            in_footer = True
+        elif in_footer and not after_heading and _read_date(line):
+            # ...but not the line straight after a heading. The footer prints
+            # "Account Details as at" above a timestamp of its own, and reading
+            # that date as the start of another page puts the cents block into
+            # the body, where it is worth nothing and the whole statement
+            # parses to no rows at all.
+            in_footer = False
+        after_heading = is_heading
+
+        if in_footer:
+            if _CENTS_BLOCK.match(line.strip()):
+                cents += _CENTS_VALUE.findall(line)
+        else:
+            body.append(line)
+
+    return "\n".join(body), cents
 
 
 def parse(text: str, source: str = "BANK") -> tuple[list[Txn], list[str]]:

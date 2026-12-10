@@ -64,7 +64,24 @@ RULES: tuple[tuple[str, str], ...] = (
 #: statements a transfer's Description is the note the sender typed, so a row can
 #: read "lunch money" with no indication of who received it. There is no correct
 #: label, which is why UNCLASSIFIED exists.
-OPAQUE = ("FUND TRANSFER",)
+#:
+#: The DuitNow markers are here for a second reason as well. The bank parser
+#: keeps the counterparty's NAME in the description on purpose — it is the only
+#: evidence that an inflow is the holder's own money. A transfer row must
+#: therefore never reach the model, because the model is promised merchant names
+#: and nothing else. Settling these rows here keeps that promise by construction
+#: rather than by filtering later.
+OPAQUE = (
+    "FUND TRANSFER",
+    "DUITNOW TO ACCOUNT",
+    "DUITNOW FROM ACCOUNT",
+    "TRANSFER TO ACCOUNT",
+    "TRANSFER FROM ACCOUNT",
+)
+
+#: Four or more digits in a row is an account number or a reference, never a
+#: merchant. Stripped before anything is sent to the model.
+_LONG_DIGITS = re.compile(r"\d{4,}")
 
 
 def apply_rules(txns: list[Txn]) -> None:
@@ -82,6 +99,21 @@ def apply_rules(txns: list[Txn]) -> None:
                 txn.category = category
                 txn.category_by = "rule"
                 break
+
+
+def for_model(description: str) -> str:
+    """The only form of a description that may leave this machine.
+
+    The bank parser keeps the counterparty account number in the description so
+    the balance-chain and OWN_TRANSFER work (see `sources.bank_pdf._describe`).
+    That number is not a merchant name and the README promises the model never
+    sees one, so it is stripped here, at the single point of departure.
+
+    Transfer rows are settled by OPAQUE before they ever get this far, which is
+    what keeps the counterparty's NAME from leaving too.
+    """
+    cleaned = " ".join(_LONG_DIGITS.sub(" ", description).split())
+    return cleaned or description
 
 
 def _validate(answer: dict, merchants: list[str]) -> dict[str, str]:
@@ -111,7 +143,7 @@ def categorise_with_ai(txns: list[Txn]) -> tuple[int, dict]:
             txn.category_by = "none"
         return 0, {}
 
-    merchants = sorted({t.description for t in pending if t.description})
+    merchants = sorted({for_model(t.description) for t in pending if t.description})
     prompt = PROMPT_FILE.read_text(encoding="utf-8").format(
         categories=" ".join(CATEGORIES),
         merchants="\n".join(f"- {m}" for m in merchants),
@@ -138,14 +170,22 @@ def categorise_with_ai(txns: list[Txn]) -> tuple[int, dict]:
             txn.category_by = "none"
         return 0, {}
 
+    # Outside the try above, this was the one API failure the run did not
+    # survive: a truncated or malformed reply raised JSONDecodeError after the
+    # statements had already been read, so no report was written at all.
     match = re.search(r"\{.*\}", text, re.DOTALL)
-    answer = json.loads(match.group()) if match else {}
+    try:
+        answer = json.loads(match.group()) if match else {}
+    except json.JSONDecodeError:
+        print("  AI step returned unreadable JSON, rows stay UNCLASSIFIED")
+        answer = {}
     valid = _validate(answer, merchants)
 
     labelled = 0
     for txn in pending:
-        if txn.description in valid:
-            txn.category = valid[txn.description]
+        label = for_model(txn.description)
+        if label in valid:
+            txn.category = valid[label]
             txn.category_by = "ai"
             labelled += 1
         else:
@@ -166,16 +206,26 @@ def detect_own_transfers(txns: list[Txn], holder_name: str) -> None:
     payment, treating the transfer as spend reports RM108 of spending where RM8
     is the truth.
 
+    The name must stand as whole WORDS. A plain substring test looks harmless
+    until the holder's name is short: `NG` is among the commonest surnames in
+    Malaysia and sits inside `NGON KEE RESTAURANT`, `SIA` sits inside
+    `MALAYSIA`. Those rows would leave the spending total silently, which is the
+    direction of error nobody queries.
+
     A category typed by hand in the ledger wins, because it was entered by
-    someone who knew which account the money went to.
+    someone who knew which account the money went to. A keyword rule wins too:
+    it matched a real merchant, and a merchant is not an account of yours.
     """
     if not holder_name:
         return
     needle = holder_name.strip().upper()
+    if not needle:
+        return
+    pattern = re.compile(rf"\b{re.escape(needle)}\b")
     for txn in txns:
-        if txn.category_by == "manual":
+        if txn.category_by in ("manual", "rule"):
             continue
-        if needle and needle in txn.description.upper():
+        if pattern.search(txn.description.upper()):
             txn.category = "OWN_TRANSFER"
             txn.category_by = "rule"
 
