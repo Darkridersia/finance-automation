@@ -6,7 +6,7 @@ dropped into a Drive folder by hand can be called anything.
 
 from pathlib import Path
 
-from ..ingest import _is_internal, _row_id
+from ..ingest import _row_id, dedupe_across_files
 from ..models import Txn
 from . import bank_pdf, pdfs, tng
 
@@ -82,22 +82,5 @@ def load_pdfs(paths: list[Path]) -> tuple[list[Txn], list[Txn], list[Txn], list[
         per_file.append(rows)
         unparsed += [f"{path.name}: {chunk}" for chunk in bad]
 
-    kept: list[Txn] = []
-    internal: list[Txn] = []
-    duplicates: list[Txn] = []
-    seen: set[str] = set()
-
-    for rows in per_file:
-        seen_here: set[str] = set()
-        for txn in rows:
-            if _is_internal(txn.txn_type):
-                internal.append(txn)
-                continue
-            if txn.id in seen and txn.id not in seen_here:
-                duplicates.append(txn)
-                continue
-            seen_here.add(txn.id)
-            kept.append(txn)
-        seen |= seen_here
-
+    kept, internal, duplicates = dedupe_across_files(per_file)
     return kept, internal, duplicates, unparsed

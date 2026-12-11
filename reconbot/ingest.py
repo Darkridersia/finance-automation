@@ -19,6 +19,7 @@ the run would look clean while being wrong.
 
 import csv
 import hashlib
+from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 
@@ -133,6 +134,43 @@ def read_ledger(path: Path) -> list[Txn]:
     return rows
 
 
+def dedupe_across_files(per_file: list[list[Txn]]) -> tuple[list[Txn], list[Txn], list[Txn]]:
+    """Split every file's rows into (kept, internal, cross-file repeats).
+
+    Shared by the CSV and PDF paths, which must agree: two copies of this loop
+    drifting apart would mean a charge dropped by one source and kept by the
+    other, with nothing to say which total is right.
+
+    HOW MANY TIMES a row appears is what matters, not whether it has been seen.
+    A bank statement carries no reference, so a genuine double charge is two
+    rows of identical identity. Asking only "was this id in an earlier file"
+    drops BOTH copies out of a later export the moment an earlier one held one
+    of them — the charge leaves every total and `find_duplicates` has nothing
+    left to find. Comparing counts keeps the second copy, which is the evidence.
+    """
+    kept: list[Txn] = []
+    internal: list[Txn] = []
+    duplicates: list[Txn] = []
+    seen: Counter[str] = Counter()
+
+    for rows in per_file:
+        here: Counter[str] = Counter()
+        for txn in rows:
+            if _is_internal(txn.txn_type):
+                internal.append(txn)
+                continue
+            here[txn.id] += 1
+            if here[txn.id] <= seen[txn.id]:
+                duplicates.append(txn)
+                continue
+            kept.append(txn)
+        # `|=` on a Counter keeps the larger count per key, so a file holding a
+        # charge twice raises the bar for every file after it.
+        seen |= here
+
+    return kept, internal, duplicates
+
+
 def load_statements(paths: list[Path]) -> tuple[list[Txn], list[Txn], list[Txn]]:
     """Read every statement.
 
@@ -147,23 +185,4 @@ def load_statements(paths: list[Path]) -> tuple[list[Txn], list[Txn], list[Txn]]
         reader = read_ewallet if "Transaction Type" in header else read_bank
         per_file.append(reader(path))
 
-    kept: list[Txn] = []
-    internal: list[Txn] = []
-    duplicates: list[Txn] = []
-    seen: set[str] = set()
-
-    for rows in per_file:
-        # Scoped to this file, so a genuine double charge within one export survives.
-        seen_here: set[str] = set()
-        for txn in rows:
-            if _is_internal(txn.txn_type):
-                internal.append(txn)
-                continue
-            if txn.id in seen and txn.id not in seen_here:
-                duplicates.append(txn)
-                continue
-            seen_here.add(txn.id)
-            kept.append(txn)
-        seen |= seen_here
-
-    return kept, internal, duplicates
+    return dedupe_across_files(per_file)
