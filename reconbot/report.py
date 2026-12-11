@@ -38,7 +38,34 @@ footer{color:#888;font-size:.8rem;border-top:1px solid #eee;padding-top:1rem}
 """
 
 
+#: Characters that make Excel and Google Sheets treat a cell as a formula
+#: rather than as text.
+_FORMULA_LEAD = ("=", "+", "-", "@")
+
+
+def _cell(value) -> str:
+    """A CSV cell that a spreadsheet will show rather than execute.
+
+    A transfer description is typed by whoever sent the money, so a sender can
+    put `=HYPERLINK(...)` into a statement and have it run when this file is
+    opened. A leading apostrophe is how a spreadsheet is told the rest is text;
+    it is not shown in the cell.
+
+    Negative amounts start with `-` and are quoted too. That is deliberate: the
+    apostrophe keeps the minus sign visible, and no check here can tell a
+    figure from a description that happens to begin with one.
+    """
+    text = "" if value is None else str(value)
+    return f"'{text}" if text[:1] in _FORMULA_LEAD else text
+
+
 def _rows(cells: list[list[str]], headers: list[str]) -> str:
+    """A table. Headers are plain text; CELLS ARRIVE AS ESCAPED `<td>` HTML.
+
+    Every caller below builds them with `escape()`. Said out loud because
+    nothing enforces it, and a cell added without it would put a statement
+    description into the page as live markup.
+    """
     head = "".join(f"<th>{escape(h)}</th>" for h in headers)
     body = "".join(
         "<tr>" + "".join(c for c in row) + "</tr>" for row in cells
@@ -54,12 +81,12 @@ def write_exceptions_csv(exceptions: list[Exception_], path: Path) -> None:
             txn = exc.statement_txn or exc.ledger_txn
             writer.writerow(
                 [
-                    exc.kind,
-                    exc.severity,
-                    txn.date if txn else "",
-                    txn.description if txn else "",
-                    txn.amount if txn else "",
-                    exc.detail,
+                    _cell(exc.kind),
+                    _cell(exc.severity),
+                    _cell(txn.date if txn else ""),
+                    _cell(txn.description if txn else ""),
+                    _cell(txn.amount if txn else ""),
+                    _cell(exc.detail),
                 ]
             )
 
@@ -73,12 +100,12 @@ def write_claims_csv(claims: list[tuple[Txn, Txn | None]], path: Path) -> None:
         for claim, maybe in claims:
             writer.writerow(
                 [
-                    claim.date,
-                    claim.description,
-                    abs(claim.amount),
-                    claim.claim_status or "open",
-                    f"{maybe.date} {maybe.description}" if maybe else "",
-                    claim.note,
+                    _cell(claim.date),
+                    _cell(claim.description),
+                    _cell(abs(claim.amount)),
+                    _cell(claim.claim_status or "open"),
+                    _cell(f"{maybe.date} {maybe.description}" if maybe else ""),
+                    _cell(claim.note),
                 ]
             )
 
@@ -209,7 +236,7 @@ def write_html(
 <html lang="en"><head><meta charset="utf-8">
 <title>Reconciliation report</title><style>{STYLE}</style></head><body>
 <h1>Reconciliation report</h1>
-<p class="sub">Sample period {escape(period)} ·
+<p class="sub">{"Period" if real_data else "Sample period"} {escape(period)} ·
 generated {datetime.now():%Y-%m-%d %H:%M}</p>
 {ledger_note}{summary_block}
 <div class="cards">{cards_html}</div>

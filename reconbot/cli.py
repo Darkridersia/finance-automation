@@ -107,15 +107,10 @@ def _dump_text(paths: list[Path], target: Path) -> int:
 
     target.mkdir(parents=True, exist_ok=True)
     for path in paths:
-        for source in ("EWALLET", "BANK", ""):
-            try:
-                text = pdfs.extract_text(path, pdfs.password_for(source) if source else "")
-                break
-            except pdfs.PdfUnreadable as error:
-                reason = str(error)
-                text = ""
-        if not text:
-            print(f"  {path.name}: {reason}")
+        try:
+            text = pdfs.read_any(path)
+        except pdfs.PdfUnreadable as error:
+            print(f"  {path.name}: {error}")
             continue
         written = target / f"{path.stem}.txt"
         written.write_text(text, encoding="utf-8")
@@ -247,7 +242,17 @@ def run(args) -> int:
     sent = upload.upload([html, exceptions_csv, claims_csv])
     print(f"  {sent} files uploaded to Drive" if sent else "  Drive upload skipped")
     print(f"\n  Report: {html}")
-    return 0
+
+    # A scheduled run is read by its exit code and nothing else. Returning 0
+    # whatever was found makes the weekly job green forever, so the only way to
+    # learn the accounts are wrong is to open the report — the manual step this
+    # removes. The report is written and uploaded first, because the exit code
+    # says come and look and must not be the reason there is nothing to see.
+    #
+    # HIGH only. MEDIUM is mostly "on the statement, not in the ledger", which
+    # happens on every row when no ledger is kept; failing on those would make
+    # a red cross as meaningless as the green tick it replaces.
+    return 1 if any(exc.severity == "HIGH" for exc in exceptions) else 0
 
 
 def main(argv=None) -> int:

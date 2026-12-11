@@ -18,20 +18,10 @@ class Unrecognised(Exception):
 def read_pdf(path: Path) -> tuple[list[Txn], list[str]]:
     """One PDF in, (rows, unparsed chunks) out.
 
-    The password is looked up per source, so an e-wallet export and a bank
-    statement in the same folder can carry different passwords.
+    Every configured password is tried, so an e-wallet export and a bank
+    statement in the same folder can carry different ones.
     """
-    for source in ("EWALLET", "BANK", ""):
-        try:
-            text = pdfs.extract_text(path, pdfs.password_for(source) if source else "")
-            break
-        except pdfs.PdfUnreadable as error:
-            if "password was rejected" in str(error) or "no password was supplied" in str(error):
-                last = error
-                continue
-            raise
-    else:
-        raise last
+    text = pdfs.read_any(path)
 
     # Order matters, and neither parser may simply go first.
     #

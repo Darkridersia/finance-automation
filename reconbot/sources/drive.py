@@ -29,6 +29,8 @@ SCOPES = ["https://www.googleapis.com/auth/drive.readonly"]
 
 #: Downloaded at most this many statements per run, newest first, so a folder
 #: with years of history does not turn one scheduled run into an hour of traffic.
+#: Not an argument: nothing ever passed one, and a knob with no caller is a knob
+#: nobody has tested. A backfill edits this line.
 DEFAULT_LIMIT = 12
 
 
@@ -57,7 +59,7 @@ def _service():
         raise DriveUnavailable(f"{type(error).__name__} building the Drive client") from error
 
 
-def pull(dest: Path, folder_id: str = "", limit: int = DEFAULT_LIMIT) -> list[Path]:
+def pull(dest: Path, folder_id: str = "") -> list[Path]:
     """Download the PDFs in the inbox folder into `dest`. Returns their paths.
 
     Raises `DriveUnavailable` rather than returning an empty list, because an
@@ -77,7 +79,7 @@ def pull(dest: Path, folder_id: str = "", limit: int = DEFAULT_LIMIT) -> list[Pa
             .list(
                 q=f"'{folder_id}' in parents and mimeType='application/pdf' and trashed=false",
                 orderBy="modifiedTime desc",
-                pageSize=limit,
+                pageSize=DEFAULT_LIMIT,
                 fields="files(id,name,modifiedTime)",
                 supportsAllDrives=True,
                 includeItemsFromAllDrives=True,

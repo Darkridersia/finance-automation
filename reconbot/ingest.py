@@ -152,8 +152,18 @@ def dedupe_across_files(per_file: list[list[Txn]]) -> tuple[list[Txn], list[Txn]
     internal: list[Txn] = []
     duplicates: list[Txn] = []
     seen: Counter[str] = Counter()
+    position = 0
 
     for rows in per_file:
+        # `seq` is the only thing that orders rows sharing a date, and every
+        # parser numbers its own file from zero. Two exports covering one day
+        # would interleave as 0,0,1,1 and the balance chain would compare rows
+        # that never followed each other. Renumbered across the whole run, in
+        # the order the files were given.
+        for txn in rows:
+            txn.seq = position
+            position += 1
+
         here: Counter[str] = Counter()
         for txn in rows:
             if _is_internal(txn.txn_type):

@@ -70,7 +70,7 @@ class Txn:
     date: date
     description: str
     amount: Decimal
-    source: str  # "EWALLET" | "BANK" | "LEDGER"
+    source: str  # "EWALLET" | "EWALLET_GOPLUS" | "BANK" | "LEDGER"
 
     txn_type: str = ""  # statement's own Transaction Type; "" for bank and ledger
     reference: str = ""  # statement's reference, where it has one

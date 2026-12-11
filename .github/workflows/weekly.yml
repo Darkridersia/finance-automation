@@ -37,12 +37,20 @@ jobs:
       - name: Test
         run: pytest -q
 
+      # This job publishes to a PUBLIC website, so it is given nothing that
+      # could reach real data or real identities:
+      #
+      #   * no GDRIVE_* credentials. With them, every push would upload this
+      #     SAMPLE report over the real one in the Drive folder, because
+      #     upload.py updates files in place by name.
+      #   * no ACCOUNT_HOLDER_NAME. An Actions log on a public repository is
+      #     readable by anyone, and that value is a person's name.
+      #
+      # The real run is drive.yml, in a private copy. Do not add secrets here
+      # to "make Drive work" — fix them there.
       - name: Reconcile
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          ACCOUNT_HOLDER_NAME: ${{ vars.ACCOUNT_HOLDER_NAME }}
-          GDRIVE_SA_JSON: ${{ secrets.GDRIVE_SA_JSON }}
-          GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
         run: python -m reconbot.cli
 
       - name: Name the report index.html for Pages
