@@ -15,6 +15,15 @@ from .ingest import load_statements, read_ledger
 from .models import Txn
 
 
+#: Exit code for "the run worked and found HIGH-severity exceptions". Its own
+#: code, not 1, because "your accounts need looking at" and "this program
+#: broke" are different news and a caller has to be able to tell them apart.
+#: The public demo reconciles sample data that contains deliberate exceptions,
+#: so it tolerates exactly this code and still publishes its page; any other
+#: non-zero code fails that build, as it should.
+EXCEPTIONS_FOUND = 3
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="reconbot",
@@ -252,7 +261,7 @@ def run(args) -> int:
     # HIGH only. MEDIUM is mostly "on the statement, not in the ledger", which
     # happens on every row when no ledger is kept; failing on those would make
     # a red cross as meaningless as the green tick it replaces.
-    return 1 if any(exc.severity == "HIGH" for exc in exceptions) else 0
+    return EXCEPTIONS_FOUND if any(exc.severity == "HIGH" for exc in exceptions) else 0
 
 
 def main(argv=None) -> int:

@@ -34,12 +34,15 @@ def run(statement, out):
 
 
 def test_a_high_exception_makes_the_run_exit_non_zero(tmp_path):
-    """Two identical charges on one statement is a DUPLICATE, severity HIGH."""
+    """Two identical charges on one statement is a DUPLICATE, severity HIGH.
+
+    Its own code, not 1: a caller has to tell "needs looking at" from "broke".
+    """
     charge = "24/11/2026,HVK VEGETARIAN,58.33,,100.00\n"
     statement = tmp_path / "bank.csv"
     statement.write_text(HEADER + charge + charge, encoding="utf-8")
 
-    assert run(statement, tmp_path / "out") == 1
+    assert run(statement, tmp_path / "out") == cli.EXCEPTIONS_FOUND
 
 
 def test_a_clean_statement_exits_zero(tmp_path):
@@ -62,7 +65,7 @@ def test_the_report_is_written_even_when_the_run_fails(tmp_path):
     statement.write_text(HEADER + charge + charge, encoding="utf-8")
     out = tmp_path / "out"
 
-    assert run(statement, out) == 1
+    assert run(statement, out) == cli.EXCEPTIONS_FOUND
     assert (out / "report.html").exists()
     assert (out / "exceptions.csv").exists()
 

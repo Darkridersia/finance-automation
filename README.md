@@ -52,6 +52,22 @@ python -m reconbot.cli --statements path/to/*.csv --ledger path/to/ledger.csv
 python -m reconbot.cli --statements path/to/*.csv --no-ledger
 ```
 
+### What the exit code means
+
+A scheduled run is read by its exit code, so the codes distinguish *"your
+accounts need looking at"* from *"this program broke"*. Returning 0 either way
+would make a weekly job green forever.
+
+| Code | Meaning |
+|------|---------|
+| `0`  | ran, nothing HIGH found |
+| `3`  | ran, found HIGH-severity exceptions — the report is still written and uploaded |
+| `1`  | could not finish: a statement was unreadable, or no parser recognised it |
+| `2`  | wrong arguments |
+
+Only HIGH counts for `3`. MEDIUM is mostly "on the statement, not in the
+ledger", which fires on every row when no ledger is kept.
+
 ## Statements go in as PDFs, nothing is typed
 
 A CSV only exists because someone converted a statement by hand. The readers in

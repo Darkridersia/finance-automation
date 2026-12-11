@@ -48,10 +48,14 @@ jobs:
       #
       # The real run is drive.yml, in a private copy. Do not add secrets here
       # to "make Drive work" — fix them there.
+      # Exit code 3 means "found HIGH exceptions", and the sample data contains
+      # them on purpose — finding them is what the demo demonstrates. So 3 is
+      # tolerated here and the page still publishes. Every other non-zero code
+      # is a real failure and fails this build.
       - name: Reconcile
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: python -m reconbot.cli
+        run: python -m reconbot.cli || [ $? -eq 3 ]
 
       - name: Name the report index.html for Pages
         run: cp output/report.html output/index.html
