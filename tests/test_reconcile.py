@@ -354,3 +354,28 @@ def test_a_keyword_rule_beats_the_name_match():
 
     assert rows[0].category == "TRANSPORT"
     assert rows[0].is_spend is True
+
+
+def test_a_double_charge_in_a_later_export_survives(tmp_path):
+    """The case the cross-file filter gets wrong.
+
+    A bank statement carries no reference, so a genuine double charge is two
+    rows with the same identity. An earlier export caught only the first charge;
+    the later export covers the same day and holds both. Dropping every id the
+    earlier file already held deletes BOTH copies from the later one, so the
+    charge leaves the totals and DUPLICATE has nothing left to find.
+    """
+    header = "Date,Description,Debit,Credit,Balance\n"
+    charge = "24/11/2026,HVK VEGETARIAN,58.33,,100.00\n"
+
+    earlier = tmp_path / "a_bank.csv"
+    earlier.write_text(header + charge, encoding="utf-8")
+
+    later = tmp_path / "b_bank.csv"
+    later.write_text(header + charge + charge, encoding="utf-8")
+
+    kept, _, dropped = load_statements([earlier, later])
+
+    assert len(kept) == 2, "one copy of the charge, twice, must reach the checks"
+    assert len(dropped) == 1, "only the overlapping copy is a cross-file repeat"
+    assert len(reconcile.find_duplicates(kept)) == 1

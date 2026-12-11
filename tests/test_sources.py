@@ -416,3 +416,113 @@ def test_a_timestamp_in_the_footer_is_not_the_next_page():
     assert unparsed == []
     assert len(rows) == 4
     assert rows[-1].balance == money("1500.25")
+
+
+# --- e-wallet: two pots in one export --------------------------------------
+
+#: The export prints the spending wallet and the GO+ savings fund as two tables
+#: with identical columns, distinguished only by the last column's heading.
+#: Invented figures in the documented shape.
+TWO_POT_TEXT = """TNG WALLET TRANSACTION
+Date Status Transaction Type Reference Description Details Amount (RM) Wallet Balance
+06/11/2026 Success Reload 202611061111111111
+Quick Reload Payment (via GO+
+Balance)
+202611069999999999 RM5.30 RM5.30
+06/11/2026 Success DuitNow QR 202611062222222222
+KEDAI MAKAN SDN BHD 202611068888888888 RM5.30 RM0.00
+Date Status Transaction Type Reference Description Details Amount (RM) GO+ Balance
+06/11/2026 Success GO+ Daily Earnings MMF202611063333333333
+Daily Interest 202611067777777777 RM0.0591 RM644.94
+07/11/2026 Success GO+ Daily Earnings MMF202611074444444444
+Daily Interest 202611076666666666 RM0.0545 RM621.10
+"""
+
+
+def test_the_savings_pot_gets_its_own_source():
+    """Both tables use d/m/yyyy rows and the same columns. Only the heading says
+    which pot a row belongs to, so without reading it the two balance columns
+    are chained as one."""
+    rows, unparsed = tng.parse(TWO_POT_TEXT)
+    assert unparsed == []
+    assert [r.source for r in rows] == [
+        "EWALLET",
+        "EWALLET",
+        "EWALLET_GOPLUS",
+        "EWALLET_GOPLUS",
+    ]
+
+
+def test_the_wallet_keeps_its_balance_and_the_savings_pot_does_not():
+    rows, _ = tng.parse(TWO_POT_TEXT)
+    assert rows[0].balance == money("5.30")
+    assert rows[1].balance == money("0.00")
+    # Unknown on purpose: the pot's balance moves for rows printed in the wallet
+    # table, so its own rows can never add up.
+    assert rows[2].balance is None
+    assert rows[3].balance is None
+
+
+def test_two_pots_in_one_export_raise_no_balance_exception():
+    """The regression this guards: RM644.94 of savings appearing out of nowhere
+    in the middle of a wallet whose balance was RM0.00."""
+    from reconbot import reconcile
+
+    rows, _ = tng.parse(TWO_POT_TEXT)
+    assert reconcile.find_balance_mismatch(rows) == []
+
+
+def test_interest_printed_to_four_decimals_stays_out_of_the_description():
+    rows, _ = tng.parse(TWO_POT_TEXT)
+    assert rows[2].amount == money("0.06"), "RM0.0591 read as RM0.05 loses the rest"
+    # Reading only two decimals left the `91` behind as text, where it became
+    # part of the merchant name. The reference digits that remain are a separate,
+    # older matter: `categorise.for_model` strips long digit runs before the
+    # description is ever sent to the model.
+    assert rows[2].description.startswith("Daily Interest")
+    assert "91" not in rows[2].description.replace("202611067777777777", "")
+
+
+# --- e-wallet: a reference the renderer wrapped --------------------------------
+
+#: The renderer breaks a long id across lines wherever the column runs out, with
+#: no hyphen and no marker. Its opening portion is a date and a terminal number,
+#: so EVERY transaction on one day begins the same way and the two ids below are
+#: identical for their first 28 characters. Read only as far as the first line
+#: break, a reference identifies the day rather than the transaction.
+#: Invented figures in the shape of a real export.
+WRAPPED_REFERENCE_TEXT = """TNG WALLET TRANSACTION
+Date Status Transaction Type Reference Description Details Amount (RM) Wallet Balance
+06/11/2026 Success Transfer to Wallet 20261106111
+21700010100
+17104037853
+2405
+KEDAI MAKAN SDN BHD 2026110610110000010000TNGOW3
+MY171040360932334
+RM15.00 RM15.00
+06/11/2026 Success DuitNow QR 20261106112
+21700010100
+17104037853
+9119
+99 SPEEDMART 2841 2026110610110000010000TNGOW3
+MY171040360999888
+RM5.00 RM10.00
+"""
+
+
+def test_a_wrapped_reference_is_read_whole():
+    """The columns run Reference then Details, so the FIRST long id on a row is
+    the reference. It wraps across four lines here; read only as far as the
+    first break it would be `20261106111`, eleven characters of date."""
+    rows, unparsed = tng.parse(WRAPPED_REFERENCE_TEXT)
+    assert unparsed == []
+    assert rows[0].reference == "2026110611121700010100171040378532405"
+    assert rows[1].reference == "2026110611221700010100171040378539119"
+
+
+def test_two_transactions_on_one_day_do_not_share_a_reference():
+    """The reference is what `ingest._row_id` identifies a row by. Two rows
+    sharing one are the same row as far as de-duplication is concerned, so the
+    second is dropped from every total when a later export repeats it."""
+    rows, _ = tng.parse(WRAPPED_REFERENCE_TEXT)
+    assert rows[0].reference != rows[1].reference

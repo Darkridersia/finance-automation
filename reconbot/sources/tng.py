@@ -32,7 +32,34 @@ _DATE = re.compile(r"\b(\d{1,2}/\d{1,2}/\d{4})\b")
 
 #: `- RM 58.33`, `+RM1,234.50`, `RM58.33`. The sign is optional: some rows carry
 #: the direction only in the transaction type.
-_MONEY = re.compile(r"(?P<sign>[-+])?\s*RM\s*(?P<value>\d[\d,]*\.\d{2})")
+#:
+#: Up to four decimals, because daily interest is printed at full precision:
+#: `RM0.0591`. Stopping at two read that as `RM0.05` and left the `91` behind,
+#: where it became part of the description and so part of what the model is
+#: shown as a merchant name.
+_MONEY = re.compile(r"(?P<sign>[-+])?\s*RM\s*(?P<value>\d[\d,]*\.\d{2,4})")
+
+#: The export prints one table per pot — the spending wallet and the GO+
+#: savings fund — one after the other, with identical columns and identical date
+#: format. The ONLY thing that says which pot a row belongs to is the last
+#: column's heading. Without reading it, both pots' balances chain as one and
+#: the first row of the second table looks like several hundred ringgit
+#: appearing out of nowhere.
+_SECTION = re.compile(r"^Date\s+Status\s+.*?(Wallet|GO\+)\s+Balance\s*$", re.M)
+
+#: Suffixed onto the source so the savings pot gets its own balance chain, and
+#: so a transfer between the two pots is not mistaken for a bank reload.
+GOPLUS_SUFFIX = "_GOPLUS"
+
+#: A line holding nothing but capitals and digits, at least one of them a digit.
+#: That is the shape of a reference the renderer had to wrap: it ran out of
+#: column width and continued the same token on the next line, with no hyphen
+#: and no marker. The digit is what keeps a merchant name out: `CHAGEE` sits on
+#: a line of its own and would otherwise be glued onto the reference above it.
+_WRAPPED_PIECE = re.compile(r"^(?=[A-Z0-9]*\d)[A-Z0-9]+$")
+
+#: True when a line ends mid-token, so the next line may be its continuation.
+_ENDS_MID_TOKEN = re.compile(r"[A-Z0-9]$")
 
 _STATUS = re.compile(r"\b(Successful|Success|Failed|Pending|Reversed)\b", re.I)
 
@@ -106,14 +133,64 @@ def _find_type(chunk: str) -> tuple[str, int, int]:
     return "", -1, -1
 
 
+def _rejoin_wrapped(chunk: str) -> str:
+    """The chunk with wrapped reference pieces glued back onto their own line.
+
+    Used ONLY to read the reference's value. The reference is what
+    `ingest._row_id` identifies a row by, and its opening characters are a date
+    and a terminal number that every transaction of that day shares — so a
+    reference cut at the first line break names the day, not the transaction,
+    and de-duplication then treats a day's rows as copies of one another.
+
+    The description is still taken from the original text. Gluing is a guess
+    about where the renderer broke a token, and a wrong guess here would cost a
+    merchant name, which is worth more than the few reference digits it leaves
+    behind.
+    """
+    lines: list[str] = []
+    for line in chunk.split("\n"):
+        piece = line.strip()
+        if lines and _WRAPPED_PIECE.match(piece) and _ENDS_MID_TOKEN.search(lines[-1]):
+            lines[-1] += piece
+        else:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def _sections(text: str, source: str) -> list[tuple[str, str]]:
+    """(source, text) for each pot's table, in document order.
+
+    Text before the first heading keeps the plain source: a covering page
+    carries no rows, and an export with no heading at all is still worth
+    parsing as one pot rather than as nothing.
+    """
+    headings = list(_SECTION.finditer(text))
+    if not headings:
+        return [(source, text)]
+
+    parts: list[tuple[str, str]] = []
+    if headings[0].start():
+        parts.append((source, text[: headings[0].start()]))
+    for position, heading in enumerate(headings):
+        end = headings[position + 1].start() if position + 1 < len(headings) else len(text)
+        pot = source + GOPLUS_SUFFIX if heading.group(1) == "GO+" else source
+        parts.append((pot, text[heading.end() : end]))
+    return parts
+
+
 def parse(text: str, source: str = "EWALLET") -> tuple[list[Txn], list[str]]:
     """Statement text in, (rows, unparsed chunks) out."""
-    chunks = [c.strip() for c in ROW_START.split(text) if _DATE.search(c)]
+    chunks = [
+        (pot, chunk.strip())
+        for pot, part in _sections(text, source)
+        for chunk in ROW_START.split(part)
+        if _DATE.search(chunk)
+    ]
 
     rows: list[Txn] = []
     unparsed: list[str] = []
 
-    for position, chunk in enumerate(chunks):
+    for position, (pot, chunk) in enumerate(chunks):
         date_match = _DATE.search(chunk)
         amounts = list(_MONEY.finditer(chunk))
         if not date_match or not amounts:
@@ -140,7 +217,11 @@ def parse(text: str, source: str = "EWALLET") -> tuple[list[Txn], list[str]]:
             value = -value
 
         status_match = _STATUS.search(chunk)
+        # Two reads of the same field. The span of the first is what gets cut
+        # out of the description; the second is the value, read from text whose
+        # wrapped pieces have been glued back together. See `_rejoin_wrapped`.
         reference_match = _REFERENCE.search(chunk)
+        whole_reference = _REFERENCE.search(_rejoin_wrapped(chunk))
 
         # The description is what is left once every field with a known shape has
         # been cut out. Parsing it positionally would break the moment a merchant
@@ -167,10 +248,17 @@ def parse(text: str, source: str = "EWALLET") -> tuple[list[Txn], list[str]]:
                 date=when,
                 description=description or txn_type,
                 amount=value,
-                source=source,
+                source=pot,
                 txn_type=txn_type,
-                reference=reference_match.group(0) if reference_match else "",
-                balance=balance,
+                reference=whole_reference.group(0) if whole_reference else "",
+                # The savings pot's balance is recorded as unknown, which keeps
+                # it out of the balance chain. Its column moves for rows printed
+                # in the WALLET table: a reload "via GO+ Balance" takes money
+                # out of the pot and is listed over there, so the pot's own rows
+                # can never add up. Storing the figure and checking it would
+                # report a HIGH exception on every single run, which is how a
+                # real exception comes to be ignored.
+                balance=None if pot.endswith(GOPLUS_SUFFIX) else balance,
                 seq=position,
             )
         )
