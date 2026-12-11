@@ -526,3 +526,31 @@ def test_two_transactions_on_one_day_do_not_share_a_reference():
     second is dropped from every total when a later export repeats it."""
     rows, _ = tng.parse(WRAPPED_REFERENCE_TEXT)
     assert rows[0].reference != rows[1].reference
+
+
+# --- bank: a gap in the chain -------------------------------------------------
+
+#: A row the parser cannot read sits between two it can. Invented figures.
+#: The middle row carries a date and no money at all, which is how a row that
+#: rendered badly arrives.
+CHAIN_GAP_TEXT = """Account Details and Transaction History
+Date Transaction Details Money In Money Out Balance
+01/11/2026 PURCHASE SHOP A 10.00 100.00
+02/11/2026 ROW THAT CARRIES NO FIGURES AT ALL
+03/11/2026 PURCHASE SHOP C 5.00 94.50
+"""
+
+
+def test_an_unreadable_row_does_not_bridge_the_balance_chain():
+    """The amount of a row is rebuilt as `this balance - the previous balance`.
+    Carrying the previous balance across a row that could not be read makes that
+    subtraction span TWO transactions, so the next row's amount silently becomes
+    the sum of both. Here the chain would say RM5.50 where the statement says
+    RM5.00, and the half-ringgit gap is small enough to be accepted as a cents
+    repair rather than reported.
+    """
+    rows, unparsed = bank_pdf.parse(CHAIN_GAP_TEXT)
+    assert len(unparsed) == 1, "the figure-less row must still be reported"
+    last = rows[-1]
+    assert last.amount == money("-5.00"), "the statement's own figure, not the chain's"
+    assert "cents repaired" not in last.note

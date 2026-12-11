@@ -219,6 +219,13 @@ def _build(
         when = _read_date(chunk)
         if when is None or not values:
             unparsed.append(chunk)
+            # The chain breaks here. Keeping the last good balance would make
+            # the NEXT row's `balance - previous_balance` span two
+            # transactions, so its amount silently becomes the sum of both —
+            # and a gap of less than a ringgit is accepted as a cents repair
+            # rather than reported. A restart costs the next row its sign
+            # evidence, which is a known limit; a wrong amount is not.
+            previous_balance = None
             continue
 
         balance = values[-1]
@@ -226,6 +233,7 @@ def _build(
         amount, note = _settle_amount(chunk, stated, balance, previous_balance)
         if amount is None:
             unparsed.append(chunk)
+            previous_balance = None
             continue
 
         rows.append(

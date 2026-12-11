@@ -84,6 +84,21 @@ OPAQUE = (
 _LONG_DIGITS = re.compile(r"\d{4,}")
 
 
+#: The rules, compiled once, each needing a word boundary before the keyword.
+#:
+#: A plain substring test puts `WORLDPAY` under TRANSPORT, because `LDP` is a
+#: highway and those three letters sit inside it. `SMRT` and `MRT`, `TRANSKOTA`
+#: and `NSK` go the same way.
+#:
+#: The boundary is required at the START only. Several entries are prefixes on
+#: purpose — `WATSON` is there to reach `WATSONS`, `PHARMA` to reach
+#: `PHARMACY` — and demanding a boundary at both ends would silently stop them
+#: matching the names they were written for.
+_RULE_PATTERNS: tuple[tuple[re.Pattern, str], ...] = tuple(
+    (re.compile(rf"\b{re.escape(keyword)}"), category) for keyword, category in RULES
+)
+
+
 def apply_rules(txns: list[Txn]) -> None:
     """Label what the keyword list can reach. Leaves the rest untouched."""
     for txn in txns:
@@ -94,8 +109,8 @@ def apply_rules(txns: list[Txn]) -> None:
             txn.category = "UNCLASSIFIED"
             txn.category_by = "none"
             continue
-        for keyword, category in RULES:
-            if keyword in upper:
+        for pattern, category in _RULE_PATTERNS:
+            if pattern.search(upper):
                 txn.category = category
                 txn.category_by = "rule"
                 break

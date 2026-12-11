@@ -379,3 +379,56 @@ def test_a_double_charge_in_a_later_export_survives(tmp_path):
     assert len(kept) == 2, "one copy of the charge, twice, must reach the checks"
     assert len(dropped) == 1, "only the overlapping copy is a cross-file repeat"
     assert len(reconcile.find_duplicates(kept)) == 1
+
+
+def test_two_exports_of_one_day_chain_in_the_right_order(tmp_path):
+    """`seq` orders rows that share a date, because nothing else can.
+
+    Numbered from zero in every file, two exports covering the same day
+    interleave as 0,0,1,1 and the balance chain compares rows that never
+    followed each other — a HIGH exception on correct data.
+    """
+    header = "Date,Description,Debit,Credit,Balance\n"
+    earlier = tmp_path / "a_bank.csv"
+    earlier.write_text(
+        header
+        + "24/11/2026,SHOP A,10.00,,90.00\n"
+        + "24/11/2026,SHOP B,10.00,,80.00\n",
+        encoding="utf-8",
+    )
+    later = tmp_path / "b_bank.csv"
+    later.write_text(
+        header
+        + "24/11/2026,SHOP C,10.00,,70.00\n"
+        + "24/11/2026,SHOP D,10.00,,60.00\n",
+        encoding="utf-8",
+    )
+
+    kept, _, _ = load_statements([earlier, later])
+
+    assert [t.seq for t in kept] == [0, 1, 2, 3]
+    assert reconcile.find_balance_mismatch(kept) == []
+
+
+def test_a_keyword_does_not_match_inside_a_longer_word():
+    from reconbot import categorise
+
+    """`LDP` is a highway. `WORLDPAY` is a payment processor that contains those
+    three letters, and a plain substring test files it under TRANSPORT."""
+    rows = [txn(1, "WORLDPAY SUBSCRIPTION", "-30.00")]
+    categorise.apply_rules(rows)
+    assert rows[0].category != "TRANSPORT"
+
+
+def test_a_keyword_still_matches_a_longer_form_of_itself():
+    from reconbot import categorise
+
+    """The boundary is required at the START of the keyword only. `WATSON` must
+    still reach `WATSONS` and `PHARMA` must still reach `PHARMACY`, which is
+    what those entries were written for."""
+    rows = [
+        txn(1, "WATSONS MIDVALLEY", "-18.00"),
+        txn(2, "GUARDIAN PHARMACY KL", "-25.00"),
+    ]
+    categorise.apply_rules(rows)
+    assert [r.category for r in rows] == ["PERSONAL", "PERSONAL"]
