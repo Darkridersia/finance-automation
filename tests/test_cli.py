@@ -83,4 +83,37 @@ def test_a_description_cannot_become_a_spreadsheet_formula(tmp_path):
 
     with open(out / "exceptions.csv", newline="", encoding="utf-8") as handle:
         cells = [cell for row in csv.reader(handle) for cell in row]
-    assert not any(cell[:1] in ("=", "+", "-", "@") for cell in cells if cell), cells
+    formula_like = [
+        cell
+        for cell in cells
+        if cell[:1] in ("=", "+", "-", "@") and not _is_number(cell)
+    ]
+    assert formula_like == [], formula_like
+
+
+def _is_number(text):
+    from decimal import Decimal, InvalidOperation
+
+    try:
+        Decimal(text)
+    except InvalidOperation:
+        return False
+    return True
+
+
+def test_a_negative_amount_stays_a_number(tmp_path):
+    """Quoting every cell that starts with a minus would turn the amount column
+    into text, which a spreadsheet will not sum or sort."""
+    charge = "24/11/2026,SHOP A,58.33,,100.00\n"
+    statement = tmp_path / "bank.csv"
+    statement.write_text(HEADER + charge + charge, encoding="utf-8")
+    out = tmp_path / "out"
+    run(statement, out)
+
+    amounts = [row[4] for row in _read(out / "exceptions.csv")[1:]]
+    assert set(amounts) == {"-58.33"}, amounts
+
+
+def _read(path):
+    with open(path, newline="", encoding="utf-8") as handle:
+        return list(csv.reader(handle))

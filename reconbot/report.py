@@ -7,7 +7,7 @@ without learning a library.
 
 import csv
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from html import escape
 from pathlib import Path
 
@@ -51,12 +51,19 @@ def _cell(value) -> str:
     opened. A leading apostrophe is how a spreadsheet is told the rest is text;
     it is not shown in the cell.
 
-    Negative amounts start with `-` and are quoted too. That is deliberate: the
-    apostrophe keeps the minus sign visible, and no check here can tell a
-    figure from a description that happens to begin with one.
+    A value that is simply a number is left alone. Negative amounts start with
+    `-`, and quoting those would turn the amount column into text, which a
+    spreadsheet will not sum or sort — a cure worse than the disease. `-1+1` is
+    not a number, so it is still quoted.
     """
     text = "" if value is None else str(value)
-    return f"'{text}" if text[:1] in _FORMULA_LEAD else text
+    if text[:1] not in _FORMULA_LEAD:
+        return text
+    try:
+        Decimal(text)
+    except InvalidOperation:
+        return f"'{text}"
+    return text
 
 
 def _rows(cells: list[list[str]], headers: list[str]) -> str:
