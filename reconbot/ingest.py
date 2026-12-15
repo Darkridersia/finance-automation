@@ -166,12 +166,18 @@ def dedupe_across_files(per_file: list[list[Txn]]) -> tuple[list[Txn], list[Txn]
 
         here: Counter[str] = Counter()
         for txn in rows:
-            if _is_internal(txn.txn_type):
-                internal.append(txn)
-                continue
+            # Counted BEFORE being classified. An internal row is filtered out
+            # of spending, not out of the balance chain, which is handed every
+            # row including these. Classifying first left reloads and cash-outs
+            # out of the de-duplication entirely, so an overlapping export
+            # contributed a second copy of each: the chain then met the same
+            # top-up twice and reported a HIGH mismatch on correct statements.
             here[txn.id] += 1
             if here[txn.id] <= seen[txn.id]:
                 duplicates.append(txn)
+                continue
+            if _is_internal(txn.txn_type):
+                internal.append(txn)
                 continue
             kept.append(txn)
         # `|=` on a Counter keeps the larger count per key, so a file holding a

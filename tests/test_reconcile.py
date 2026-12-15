@@ -432,3 +432,28 @@ def test_a_keyword_still_matches_a_longer_form_of_itself():
     ]
     categorise.apply_rules(rows)
     assert [r.category for r in rows] == ["PERSONAL", "PERSONAL"]
+
+
+def test_an_internal_row_in_two_exports_is_also_de_duplicated(tmp_path):
+    """Internal rows are filtered from spending, not from the balance chain.
+
+    They are classified BEFORE being counted, so an overlapping export used to
+    contribute a second copy of every reload and cash-out. The chain then met
+    the same top-up twice and reported a HIGH mismatch on correct statements —
+    found by reconciling two real exports that overlapped by three weeks.
+    """
+    header = "Date,Status,Transaction Type,Reference,Description,Details,Amount,Balance\n"
+    spend = "21/11/2026,Successful,DuitNow QR,R1,99 SPEEDMART,Groceries,-1.20,3.30\n"
+    reload_row = "22/11/2026,Successful,Reload,R2,Reload from bank,Top up,16.80,20.10\n"
+    after = "22/11/2026,Successful,DuitNow QR,R3,CHAGEE,Drink,-16.80,3.30\n"
+
+    earlier = tmp_path / "a_wallet.csv"
+    earlier.write_text(header + spend + reload_row + after, encoding="utf-8")
+    later = tmp_path / "b_wallet.csv"
+    later.write_text(header + reload_row + after, encoding="utf-8")
+
+    kept, internal, dropped = load_statements([earlier, later])
+
+    assert len(internal) == 1, "the reload is one transaction, printed in two files"
+    assert len(dropped) == 2, "the later export repeats the reload and the spend after it"
+    assert reconcile.find_balance_mismatch(kept + internal) == []
