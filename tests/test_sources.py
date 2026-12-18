@@ -14,6 +14,7 @@ from datetime import date
 from decimal import Decimal
 
 from reconbot.models import money
+from reconbot import reconcile
 from reconbot.sources import bank_pdf, tng
 
 # --- e-wallet --------------------------------------------------------------
@@ -554,3 +555,105 @@ def test_an_unreadable_row_does_not_bridge_the_balance_chain():
     last = rows[-1]
     assert last.amount == money("-5.00"), "the statement's own figure, not the chain's"
     assert "cents repaired" not in last.note
+
+
+CASHBACK_TEXT = """Date Status Transaction Type Reference Details Amount (RM) Wallet Balance
+14/12/2026 Success DuitNow QR R0000000001
+SHOP_D GROCER RM35.60 RM0.05
+14/12/2026 Success Cashback R0000000002
+In-store Cashback Voucher RM0.10 RM0.15
+"""
+
+
+def test_a_cashback_is_money_arriving(tmp_path):
+    """TNG prints no sign on any row, so the type decides.
+
+    A cashback credits the wallet. Signed as a spend it both understates the
+    balance and breaks the chain: RM0.05 + RM0.10 is the printed RM0.15, while
+    RM0.05 - RM0.10 is less than nothing. Found on a real statement.
+    """
+    rows, unparsed = tng.parse(CASHBACK_TEXT)
+
+    assert unparsed == []
+    cashback = next(r for r in rows if r.txn_type == "Cashback")
+    assert cashback.amount == Decimal("0.10")
+    assert cashback.balance == Decimal("0.15")
+    assert reconcile.find_balance_mismatch(rows) == []
+
+
+#: Later pages print their cents block straight into the table, with no summary
+#: heading above it, and the last row of a page can carry its cents glued onto
+#: its own line. The blank Money In / Money Out cell survives as \xa0.
+HEADLESS_CENTS_TEXT = """Account Details and Transaction History
+Date Transaction Details Money In Money Out Balance
+10 Dec 2026
+DUITNOW TO ACCOUNT
+900000011
+FRIEND_B
+Fund transfer
+  49.\xa0   150.
+MYR 75 MYR 00
+09 Dec 2026
+DUITNOW TO ACCOUNT
+900000012
+SHOP_C
+Payment
+\xa0   20.   100.
+MYR 25 MYR 25
+08 Dec 2026
+DUITNOW TO ACCOUNT
+900000013
+EMPLOYER_X SDN. BHD.
+SALARY NOV'26
+  120.\xa0   120.MYR 50 MYR 50
+"""
+
+
+def test_cents_are_found_without_a_footer_heading_above_them():
+    """The cents block is the marker, not the heading that usually precedes it.
+
+    A real three-month statement printed its later blocks inside the table. The
+    footer state machine saw only the first one: 14 of the 90 cents values were
+    collected, the count no longer matched the ringgit figures, pairing was
+    refused, and a 45-row statement parsed to nothing at all.
+    """
+    rows, unparsed = bank_pdf.parse(HEADLESS_CENTS_TEXT)
+
+    assert unparsed == []
+    assert [r.amount for r in rows] == [
+        Decimal("120.50"),
+        Decimal("-20.25"),
+        Decimal("49.75"),
+    ]
+    assert [r.balance for r in rows] == [
+        Decimal("120.50"),
+        Decimal("100.25"),
+        Decimal("150.00"),
+    ]
+    assert reconcile.find_balance_mismatch(rows) == []
+
+
+ONE_ROW_TEXT = """Account Details and Transaction History
+Date Transaction Details Money In Money Out Balance
+30 Nov 2026
+DUITNOW TO ACCOUNT
+900000021
+FRIEND_A
+Fund transfer
+  8.\xa0   29.
+MYR 00 MYR 00
+"""
+
+
+def test_the_opening_row_takes_its_sign_from_the_blank_column():
+    """With no chain yet, the empty Money Out cell is the only evidence.
+
+    Assuming money out got this row backwards on a real statement. Worse, the
+    amount is part of a row's identity, so the same transaction read from a
+    second, overlapping statement did not match itself: both copies survived
+    de-duplication and the pair was reported as a balance mismatch.
+    """
+    rows, unparsed = bank_pdf.parse(ONE_ROW_TEXT)
+
+    assert unparsed == []
+    assert [r.amount for r in rows] == [Decimal("8.00")]

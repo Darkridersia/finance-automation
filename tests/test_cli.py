@@ -117,3 +117,40 @@ def test_a_negative_amount_stays_a_number(tmp_path):
 def _read(path):
     with open(path, newline="", encoding="utf-8") as handle:
         return list(csv.reader(handle))
+
+
+def test_a_spreadsheet_is_named_rather_than_sent_to_the_pdf_reader(tmp_path, capsys):
+    """Drive lists spreadsheets now, so one can arrive beside the statements.
+
+    Handing it to the PDF reader reports an unrecognised layout, which reads
+    like a parser bug and sends you looking in the wrong file.
+    """
+    book = tmp_path / "statement_dec.xlsx"
+    book.write_bytes(b"PK\x03\x04 not really a workbook")
+
+    code = cli.main(["--pdf", str(book), "--no-ledger", "--out", str(tmp_path / "out")])
+
+    assert code == 1
+    message = capsys.readouterr().out
+    assert "statement_dec.xlsx" in message
+    assert "no reader" in message
+    assert "layout" not in message, "that wording belongs to the PDF parser"
+
+
+def test_a_csv_beside_the_pdfs_is_read_as_a_statement(tmp_path, capsys):
+    """Routing is by file type, so a CSV export reconciles like any statement.
+
+    The sample data must stay out of it: a real run that quietly reconciled
+    invented rows would report a clean month nobody has.
+    """
+    statement = tmp_path / "bank_dec.csv"
+    statement.write_text(
+        HEADER + "01/12/2026,99 SPEEDMART 2841,20.00,,80.00\n", encoding="utf-8"
+    )
+
+    code = cli.main(["--pdf", str(statement), "--no-ledger", "--out", str(tmp_path / "out")])
+
+    assert code == 0
+    printed = capsys.readouterr().out
+    assert "1 statement rows" in printed, printed
+    assert "Sample period" not in printed

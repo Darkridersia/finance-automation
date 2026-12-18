@@ -61,6 +61,9 @@ _MONEY_INLINE = re.compile(r"(?P<whole>\d[\d,]*)\.\s*(?P<cents>\d{2})\b")
 #: The block of deferred cents at the foot of the page.
 _CENTS_BLOCK = re.compile(r"^(?:MYR\s+\d{2}\s*)+$")
 _CENTS_VALUE = re.compile(r"MYR\s+(\d{2})")
+# The last row of a page can have its cents printed onto the end of its own
+# ringgit line instead of into the block: "1,518.  2,295.MYR 83 MYR 02".
+_CENTS_TAIL = re.compile(r"(?:MYR\s+\d{2}\s*)+$")
 
 #: Where the transaction table stops and the account summary begins. Figures
 #: below this line are repeated balances, not transactions.
@@ -72,6 +75,14 @@ _FOOTER = re.compile(
 
 _DEBIT_MARK = re.compile(r"\b(DR|DEBIT|WITHDRAWAL)\b", re.I)
 _CREDIT_MARK = re.compile(r"\b(CR|CREDIT|DEPOSIT)\b", re.I)
+
+# Money In and Money Out are separate columns, and exactly one of them is empty
+# on every row. The empty one survives extraction as a non-breaking space, so
+# its position relative to the figure says which column the figure sits in:
+#   "  8. \xa0   29."      figure, blank, balance -> Money In
+#   "\xa0   200.   25."    blank, figure, balance -> Money Out
+_BLANK_CELL = "\xa0"
+_RINGGIT_FIGURE = re.compile(r"\d[\d,]*\.")
 
 ONE_RINGGIT = Decimal("1.00")
 
@@ -145,11 +156,27 @@ def _split_body_and_cents(text: str) -> tuple[str, list[str]]:
             in_footer = False
         after_heading = is_heading
 
+        # Cents are taken wherever they appear, footer or not. Later pages
+        # print their block inside the table with no heading above it, and
+        # relying on the footer state dropped every one of those: 14 of the 90
+        # cents this statement needs were found, and it parsed to no rows.
+        if _CENTS_BLOCK.match(line.strip()):
+            cents += _CENTS_VALUE.findall(line)
+            continue
+
         if in_footer:
-            if _CENTS_BLOCK.match(line.strip()):
-                cents += _CENTS_VALUE.findall(line)
-        else:
-            body.append(line)
+            # Summary figures ("Current Balance 197.MYR 05") carry cents too,
+            # and they belong to no row. Inside the footer the whole line goes,
+            # tail and all, or every amount after it shifts by one.
+            continue
+
+        tail = _CENTS_TAIL.search(line)
+        if tail and line[: tail.start()].strip():
+            cents += _CENTS_VALUE.findall(tail.group(0))
+            body.append(line[: tail.start()])
+            continue
+
+        body.append(line)
 
     return "\n".join(body), cents
 
@@ -272,6 +299,15 @@ def _describe(chunk: str) -> str:
     return " ".join(text.split()) or "(no description)"
 
 
+def _direction_from_columns(chunk: str) -> int | None:
+    """+1 for money in, -1 for money out, None when there is no blank cell."""
+    for line in reversed(chunk.splitlines()):
+        figure = _RINGGIT_FIGURE.search(line)
+        if figure and _BLANK_CELL in line:
+            return -1 if line.index(_BLANK_CELL) < figure.start() else 1
+    return None
+
+
 def _settle_amount(
     chunk: str,
     stated: Decimal | None,
@@ -280,11 +316,19 @@ def _settle_amount(
 ) -> tuple[Decimal | None, str]:
     """Decide the row's amount, and say so when the chain had to supply it."""
     if previous_balance is None:
-        # Opening row: no chain yet, so an explicit direction marker is all there
-        # is. Without one, assume money out — a spend wrongly called an inflow
-        # quietly understates the total, which is the failure that hides.
+        # Opening row: no chain yet. The blank column is better evidence than
+        # any word in the description, and it is what makes the first row of a
+        # statement right. Getting it wrong is not only a wrong sign: the amount
+        # is part of a row's identity, so the same transaction read from two
+        # overlapping statements no longer matches itself, survives
+        # de-duplication twice, and is reported as a balance mismatch.
         if stated is None:
             return None, ""
+        direction = _direction_from_columns(chunk)
+        if direction is not None:
+            return direction * stated, ""
+        # Without one, assume money out — a spend wrongly called an inflow
+        # quietly understates the total, which is the failure that hides.
         if _CREDIT_MARK.search(chunk) and not _DEBIT_MARK.search(chunk):
             return stated, ""
         return -stated, ""

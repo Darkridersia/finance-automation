@@ -78,8 +78,8 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _collect_pdfs(args) -> list[Path]:
-    """Every PDF this run should read: the ones named, plus the Drive inbox."""
+def _collect_files(args) -> list[Path]:
+    """Every statement file this run should read: the ones named, plus Drive."""
     paths = list(args.pdf)
     if args.from_drive:
         from .sources import drive
@@ -95,10 +95,10 @@ def _collect_pdfs(args) -> list[Path]:
             # piece is missing and stop: reconciling nothing and calling it a
             # clean month is the one outcome worth avoiding.
             raise SystemExit(f"  ERROR: Drive is not configured. {error}")
-        print(f"  {len(pulled)} PDFs downloaded from Drive into {inbox}")
+        print(f"  {len(pulled)} files downloaded from Drive into {inbox}")
         if not pulled:
             raise SystemExit(
-                "  ERROR: the Drive inbox folder holds no PDFs. Nothing was "
+                "  ERROR: the Drive inbox folder holds no statements. Nothing was "
                 "reconciled. Check that the folder is shared with the service "
                 "account: an unshared folder lists as empty rather than failing."
             )
@@ -139,7 +139,21 @@ def run(args) -> int:
     # Before any network call. A no-op unless truststore is installed.
     use_system_certificates()
 
-    pdf_paths = _collect_pdfs(args)
+    collected = _collect_files(args)
+    pdf_paths = [path for path in collected if path.suffix.lower() == ".pdf"]
+    drive_csvs = [path for path in collected if path.suffix.lower() == ".csv"]
+
+    # Drive lists spreadsheets too. Handing one to the PDF reader produces a
+    # parser error about a layout, which hides what actually happened, so say
+    # it plainly instead.
+    unreadable = [p for p in collected if p not in pdf_paths and p not in drive_csvs]
+    if unreadable:
+        print(
+            "  ERROR: no reader for "
+            + ", ".join(path.name for path in unreadable)
+            + ". Export it as CSV, or take it out of the folder."
+        )
+        return 1
 
     if args.dump_text:
         if not pdf_paths:
@@ -151,7 +165,8 @@ def run(args) -> int:
     if csv_paths is None:
         # The sample data is the default only when nothing else was supplied.
         # Mixing it into a real run would plant invented rows in real totals.
-        csv_paths = [] if pdf_paths else sorted(Path("data/sample").glob("*_statement.csv"))
+        csv_paths = [] if collected else sorted(Path("data/sample").glob("*_statement.csv"))
+    csv_paths = list(csv_paths) + drive_csvs
 
     statement, internal, cross_file_dupes = load_statements(csv_paths)
 
@@ -238,7 +253,7 @@ def run(args) -> int:
         usage=usage,
         has_ledger=has_ledger,
         unparsed_count=len(unparsed),
-        real_data=bool(pdf_paths),
+        real_data=bool(collected),
     )
 
     by_kind: dict[str, int] = {}

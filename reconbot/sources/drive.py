@@ -77,7 +77,13 @@ def pull(dest: Path, folder_id: str = "") -> list[Path]:
         listing = (
             drive.files()
             .list(
-                q=f"'{folder_id}' in parents and mimeType='application/pdf' and trashed=false",
+                q=(
+                    f"'{folder_id}' in parents and trashed=false and ("
+                    "mimeType='application/pdf' or "
+                    "mimeType='text/csv' or "
+                    "mimeType='application/vnd.openxmlformats-officedocument."
+                    "spreadsheetml.sheet')"
+                ),
                 orderBy="modifiedTime desc",
                 pageSize=DEFAULT_LIMIT,
                 fields="files(id,name,modifiedTime)",

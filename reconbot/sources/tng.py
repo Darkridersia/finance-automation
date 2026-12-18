@@ -84,6 +84,7 @@ TYPES = (
     "GO+ Cash In",
     "Cash Out",
     "Cash In",
+    "Cashback",
     "Reload",
     "Refund",
     "Payment",
@@ -94,6 +95,7 @@ TYPES = (
 #: called a spend inflates the spend total and gets noticed, while a spend
 #: wrongly called an inflow quietly understates it.
 INFLOW_TYPES = {
+    "cashback",
     "duitnowreceivefrom",
     "receivefromwallet",
     "refund",
