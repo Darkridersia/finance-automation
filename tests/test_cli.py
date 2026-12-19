@@ -9,6 +9,9 @@ has them configured still runs the tests offline and touches nobody's Drive.
 """
 
 import csv
+import inspect
+import re
+from pathlib import Path
 
 import pytest
 
@@ -130,11 +133,90 @@ def test_a_spreadsheet_is_named_rather_than_sent_to_the_pdf_reader(tmp_path, cap
 
     code = cli.main(["--pdf", str(book), "--no-ledger", "--out", str(tmp_path / "out")])
 
+    # Nothing else was supplied, so nothing could be reconciled.
     assert code == 1
     message = capsys.readouterr().out
     assert "statement_dec.xlsx" in message
     assert "no reader" in message
     assert "layout" not in message, "that wording belongs to the PDF parser"
+
+
+def test_a_spreadsheet_does_not_take_the_readable_statements_down_with_it(
+    tmp_path, capsys
+):
+    """The failure this fix exists for.
+
+    A Drive folder holding a good statement and one spreadsheet reconciled
+    NOTHING: the unreadable file returned 1 before the readable ones were ever
+    opened, so a forwarded Excel export turned the whole weekly run red and
+    emptied the report.
+    """
+    book = tmp_path / "statement_dec.xlsx"
+    book.write_bytes(b"PK not really a workbook")
+    csv_path = tmp_path / "bank_statement.csv"
+    csv_path.write_text(
+        "Date,Description,Debit,Credit,Balance\n"
+        "01/12/2026,KOPITIAM,12.00,,988.00\n",
+        encoding="utf-8",
+    )
+
+    code = cli.main(
+        [
+            "--pdf",
+            str(book),
+            "--statements",
+            str(csv_path),
+            "--no-ledger",
+            "--out",
+            str(tmp_path / "out"),
+        ]
+    )
+
+    printed = capsys.readouterr().out
+    assert code == 0, "the readable statement must still be reconciled"
+    assert "1 statement rows" in printed
+    # ...and the skipped file is reported, never silent: a statement that was
+    # not read is a transaction missing from every total on the page.
+    assert "statement_dec.xlsx" in printed
+    assert "could not be read and are NOT in the totals" in printed
+    assert "1 rows or files" in printed
+
+
+def test_a_statement_that_reads_to_no_rows_is_refused(tmp_path, capsys):
+    """A truncated download is not a quiet month.
+
+    A CSV holding only its header reconciled zero rows, found zero exceptions
+    and exited 0 with a report reading "no rows" - a confident clean month over
+    a statement nobody read. The PDF path already refused exactly this.
+    """
+    csv_path = tmp_path / "bank_statement.csv"
+    csv_path.write_text("Date,Description,Debit,Credit,Balance\n", encoding="utf-8")
+
+    code = cli.main(
+        ["--statements", str(csv_path), "--no-ledger", "--out", str(tmp_path / "out")]
+    )
+
+    assert code == 1
+    printed = capsys.readouterr().out
+    assert "bank_statement.csv" in printed
+    assert "NO rows" in printed
+    assert "0 exceptions" not in printed, "it must not reconcile and report at all"
+
+
+def test_dumped_statement_text_lands_where_git_ignores_it():
+    """`--dump-text` writes real names and amounts to disk.
+
+    `.gitignore` ignores `*.pdf.txt`. Written as `{stem}.txt` the file matched
+    no ignore rule at all, so `--dump-text .` inside the repo put real
+    statement text where `git add .` would commit it to a public repository.
+    """
+    ignore_rules = Path(".gitignore").read_text(encoding="utf-8").split()
+    assert "*.pdf.txt" in ignore_rules, "the rule this naming depends on"
+
+    source = inspect.getsource(cli._dump_text)
+    written = re.search(r'written = target / f"([^"]+)"', source)
+    assert written, "the dump filename moved; check it still matches *.pdf.txt"
+    assert written.group(1) == "{path.name}.txt"
 
 
 def test_a_csv_beside_the_pdfs_is_read_as_a_statement(tmp_path, capsys):

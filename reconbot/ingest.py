@@ -25,6 +25,11 @@ from pathlib import Path
 
 from .models import Txn, money
 
+
+class EmptyStatement(Exception):
+    """A statement file was read but produced no rows."""
+
+
 #: Transaction types that are not spending. A wallet top-up is money arriving in
 #: the wallet from the account holder's own bank; counting it as either income or
 #: spend makes every total wrong and fills the exception list with phantoms.
@@ -199,6 +204,18 @@ def load_statements(paths: list[Path]) -> tuple[list[Txn], list[Txn], list[Txn]]
         with open(path, newline="", encoding="utf-8") as handle:
             header = handle.readline()
         reader = read_ewallet if "Transaction Type" in header else read_bank
-        per_file.append(reader(path))
+        rows = reader(path)
+        if not rows:
+            # The same rule the PDF path applies in `sources.route.read_pdf`: a
+            # statement that reads to nothing is a truncated download or a
+            # changed export format, not a quiet month. Left to return an empty
+            # list it reconciled zero rows, found zero exceptions and exited 0
+            # with a report reading "no rows" — a confident clean month that
+            # was never read.
+            raise EmptyStatement(
+                f"{path.name}: read as a statement but produced NO rows. "
+                f"Check the file is a complete export in the expected format."
+            )
+        per_file.append(rows)
 
     return dedupe_across_files(per_file)

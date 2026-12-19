@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 from . import categorise, reconcile, report, upload
-from .ingest import load_statements, read_ledger
+from .ingest import EmptyStatement, load_statements, read_ledger
 from .models import Txn
 
 
@@ -121,7 +121,11 @@ def _dump_text(paths: list[Path], target: Path) -> int:
         except pdfs.PdfUnreadable as error:
             print(f"  {path.name}: {error}")
             continue
-        written = target / f"{path.stem}.txt"
+        # `.pdf.txt`, not `.txt`: .gitignore ignores `*.pdf.txt`, and this file
+        # holds real statement text. Named `{stem}.txt` it matched no ignore
+        # rule, so `--dump-text .` put real names and amounts where `git add .`
+        # would commit them to a public repository.
+        written = target / f"{path.name}.txt"
         written.write_text(text, encoding="utf-8")
         print(f"  {path.name} -> {written} ({len(text)} characters)")
     return 0
@@ -144,16 +148,27 @@ def run(args) -> int:
     drive_csvs = [path for path in collected if path.suffix.lower() == ".csv"]
 
     # Drive lists spreadsheets too. Handing one to the PDF reader produces a
-    # parser error about a layout, which hides what actually happened, so say
-    # it plainly instead.
-    unreadable = [p for p in collected if p not in pdf_paths and p not in drive_csvs]
-    if unreadable:
-        print(
-            "  ERROR: no reader for "
-            + ", ".join(path.name for path in unreadable)
-            + ". Export it as CSV, or take it out of the folder."
-        )
-        return 1
+    # parser error about a layout, which hides what actually happened, so the
+    # file is named plainly and SKIPPED, not treated as fatal.
+    #
+    # Skipping matters as much as the wording. Failing took every readable statement
+    # down with the one unreadable file: a folder of two PDFs and one
+    # spreadsheet reconciled nothing at all. The file goes into `unparsed`
+    # instead, which is the channel that already exists for "not read and
+    # therefore not in any total" — printed here, counted in the report, and
+    # shown in red on the page. Silence is the only outcome worth avoiding.
+    skipped = [p for p in collected if p not in pdf_paths and p not in drive_csvs]
+    skipped_notes = [
+        f"{path.name}: no reader for this file type, it was NOT read. "
+        f"Export it as CSV, or take it out of the folder."
+        for path in skipped
+    ]
+    for note in skipped_notes:
+        # By name, and not behind --show-unparsed. That flag hides row TEXT,
+        # which is a person's transactions; a file name is neither sensitive nor
+        # optional, and "1 file was not read" without saying which one leaves
+        # the reader nothing to act on.
+        print(f"  WARNING: {note}")
 
     if args.dump_text:
         if not pdf_paths:
@@ -168,9 +183,16 @@ def run(args) -> int:
         csv_paths = [] if collected else sorted(Path("data/sample").glob("*_statement.csv"))
     csv_paths = list(csv_paths) + drive_csvs
 
-    statement, internal, cross_file_dupes = load_statements(csv_paths)
+    try:
+        statement, internal, cross_file_dupes = load_statements(csv_paths)
+    except EmptyStatement as error:
+        # Exit non-zero rather than reconciling whatever else read, for the same
+        # reason the PDF path does: a partial statement produces a confident
+        # report over an incomplete month.
+        print(f"  ERROR: {error}")
+        return 1
 
-    unparsed: list[str] = []
+    unparsed: list[str] = list(skipped_notes)
     if pdf_paths:
         from .sources import route
 
@@ -191,7 +213,7 @@ def run(args) -> int:
         # Loud on purpose. An unparsed row is a transaction missing from every
         # total, and a quiet count here is how a reconciliation tool comes to
         # report a clean month it never actually read.
-        print(f"  WARNING: {len(unparsed)} rows could not be parsed and are NOT in the totals")
+        print(f"  WARNING: {len(unparsed)} rows or files could not be read and are NOT in the totals")
         if args.show_unparsed:
             # Behind a flag because this prints statement text verbatim, and a
             # scheduled run's log is readable by anyone who can read the
@@ -200,7 +222,16 @@ def run(args) -> int:
             for chunk in unparsed:
                 print(f"    ? {' '.join(chunk.split())[:120]}")
         else:
-            print("    (re-run locally with --show-unparsed to see which rows)")
+            print("    (re-run locally with --show-unparsed to see which ones)")
+
+    if collected and not statement and not internal:
+        # Every file supplied was skipped or read to nothing. Skipping an
+        # unreadable file keeps the readable ones alive, but when there are no
+        # readable ones left there is nothing to reconcile, and exiting 0 here
+        # would file the clean month that refusing a single empty CSV exists to
+        # prevent.
+        print("  ERROR: none of the files supplied could be read. Nothing was reconciled.")
+        return 1
 
     print(f"  {len(statement)} statement rows")
     print(f"  {len(internal)} internal rows filtered (reloads, cash in/out, interest)")
