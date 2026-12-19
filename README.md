@@ -60,13 +60,19 @@ would make a weekly job green forever.
 
 | Code | Meaning |
 |------|---------|
-| `0`  | ran, nothing HIGH found |
-| `3`  | ran, found HIGH-severity exceptions — the report is still written and uploaded |
-| `1`  | could not finish: a statement was unreadable, or no parser recognised it |
+| `0`  | ran, read everything, nothing HIGH found |
+| `3`  | ran, but found HIGH-severity exceptions **or** could not read part of what it was given — the report is still written and uploaded |
+| `1`  | could not finish: no parser recognised a statement, or everything it was given was unreadable |
 | `2`  | wrong arguments |
 
 Only HIGH counts for `3`. MEDIUM is mostly "on the statement, not in the
 ledger", which fires on every row when no ledger is kept.
+
+Rows and files that could not be read count for `3` as well, even when every
+row that *did* read is clean. One unreadable file no longer stops the run — the
+readable statements are still reconciled — so the exit code is the only thing
+left to say the report covers less than it was asked to. Exiting 0 there would
+make a weekly job green over a month it half read.
 
 ## Statements go in as PDFs, nothing is typed
 
@@ -109,9 +115,16 @@ rendering defect, it is a missing row — so the statement's own figure is kept 
 `BALANCE_MISMATCH` reports the break. Deriving amounts from balances wholesale
 would make that check unable to ever fire.
 
-A row no parser can read is **counted and shown in the report**, never dropped.
-Its text is printed only behind `--show-unparsed`, since a scheduled run's log
-is readable by anyone who can read the repository.
+A row no parser can read is **counted and shown in the report**, never dropped,
+and the run exits `3`. A file no reader handles at all — a spreadsheet dropped
+in the Drive folder, say — is treated the same way: named in the log, counted,
+shown on the report, and the other statements are still reconciled. Failing the
+whole run on it took every readable statement down with the one unreadable file.
+
+Row text is printed only behind `--show-unparsed`, since a scheduled run's log
+is readable by anyone who can read the repository. A FILE name is printed
+unconditionally: it is not a person's transactions, and "one file was not read"
+without saying which one leaves the reader nothing to act on.
 
 Stuck on a layout? `--dump-text DIR` writes what came out of the PDF so the
 patterns can be tuned against it.

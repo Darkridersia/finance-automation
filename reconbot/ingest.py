@@ -212,6 +212,9 @@ def load_statements(paths: list[Path]) -> tuple[list[Txn], list[Txn], list[Txn]]
             # list it reconciled zero rows, found zero exceptions and exited 0
             # with a report reading "no rows" — a confident clean month that
             # was never read.
+            # shortcut: a real empty month is indistinguishable from a
+            # truncated file here, so both are refused. Upgrade when an account
+            # that can legitimately have no rows in a period is added.
             raise EmptyStatement(
                 f"{path.name}: read as a statement but produced NO rows. "
                 f"Check the file is a complete export in the expected format."

@@ -197,7 +197,7 @@ def run(args) -> int:
         from .sources import route
 
         try:
-            pdf_kept, pdf_internal, pdf_dupes, unparsed = route.load_pdfs(pdf_paths)
+            pdf_kept, pdf_internal, pdf_dupes, pdf_unparsed = route.load_pdfs(pdf_paths)
         except (route.Unrecognised, route.pdfs.PdfUnreadable) as error:
             # Exit non-zero rather than reconciling whatever did read. A partial
             # statement produces a confident report over an incomplete month,
@@ -207,6 +207,10 @@ def run(args) -> int:
         statement += pdf_kept
         internal += pdf_internal
         cross_file_dupes += pdf_dupes
+        # `+=`, never `=`. Assigning here threw away the files skipped above, so
+        # a Drive folder of PDFs plus one spreadsheet reported the spreadsheet in
+        # the console and NOWHERE else: not in the count, not on the report.
+        unparsed += pdf_unparsed
         print(f"  {len(pdf_paths)} PDFs read")
 
     if unparsed:
@@ -307,7 +311,15 @@ def run(args) -> int:
     # HIGH only. MEDIUM is mostly "on the statement, not in the ledger", which
     # happens on every row when no ledger is kept; failing on those would make
     # a red cross as meaningless as the green tick it replaces.
-    return EXCEPTIONS_FOUND if any(exc.severity == "HIGH" for exc in exceptions) else 0
+    # `unparsed` counts too. A scheduled run is read by its exit code and
+    # nothing else, so a statement that was never read has to reach that code:
+    # exiting 0 because the rows that DID read happened to be clean is the
+    # green-forever weekly job this exit code exists to prevent.
+    return (
+        EXCEPTIONS_FOUND
+        if unparsed or any(exc.severity == "HIGH" for exc in exceptions)
+        else 0
+    )
 
 
 def main(argv=None) -> int:

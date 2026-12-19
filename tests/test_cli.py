@@ -9,8 +9,6 @@ has them configured still runs the tests offline and touches nobody's Drive.
 """
 
 import csv
-import inspect
-import re
 from pathlib import Path
 
 import pytest
@@ -173,13 +171,53 @@ def test_a_spreadsheet_does_not_take_the_readable_statements_down_with_it(
     )
 
     printed = capsys.readouterr().out
-    assert code == 0, "the readable statement must still be reconciled"
-    assert "1 statement rows" in printed
+    # Reconciled, but NOT green: a scheduled run is read by its exit code, so a
+    # file that was never read has to reach it. See the next test.
+    assert code == cli.EXCEPTIONS_FOUND
+    assert "1 statement rows" in printed, "the readable statement is still read"
     # ...and the skipped file is reported, never silent: a statement that was
     # not read is a transaction missing from every total on the page.
     assert "statement_dec.xlsx" in printed
     assert "could not be read and are NOT in the totals" in printed
     assert "1 rows or files" in printed
+
+
+def test_a_skipped_file_survives_beside_real_pdfs(tmp_path, capsys):
+    """Both bugs the first version of this fix shipped with.
+
+    `route.load_pdfs` returns its own unparsed list, and assigning it threw the
+    skipped files away: a Drive folder of PDFs plus one forwarded spreadsheet
+    named the spreadsheet in the console and NOWHERE else — not in the count,
+    not on the report. And the run exited 0, so the weekly job went green over
+    a month it had only half read.
+
+    The earlier test missed both because its only "PDF" was the spreadsheet, so
+    the branch that overwrites the list never ran.
+    """
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).parent))
+    from test_pdf_roundtrip import STATEMENT_LINES, build_pdf
+
+    statement = tmp_path / "tng_statement.pdf"
+    statement.write_bytes(build_pdf(STATEMENT_LINES))
+    book = tmp_path / "statement_dec.xlsx"
+    book.write_bytes(b"PK not really a workbook")
+    out = tmp_path / "out"
+
+    code = cli.main(
+        ["--pdf", str(statement), str(book), "--no-ledger", "--out", str(out)]
+    )
+
+    printed = capsys.readouterr().out
+    assert "2 statement rows" in printed, "the real PDF is still read"
+    assert "statement_dec.xlsx" in printed
+    assert "1 rows or files could not be read" in printed, "the count kept it"
+
+    report = (out / "report.html").read_text(encoding="utf-8")
+    assert "not included in any total above" in report, "the report kept it too"
+
+    assert code == cli.EXCEPTIONS_FOUND, "a half-read month is not a green run"
 
 
 def test_a_statement_that_reads_to_no_rows_is_refused(tmp_path, capsys):
@@ -203,7 +241,7 @@ def test_a_statement_that_reads_to_no_rows_is_refused(tmp_path, capsys):
     assert "0 exceptions" not in printed, "it must not reconcile and report at all"
 
 
-def test_dumped_statement_text_lands_where_git_ignores_it():
+def test_dumped_statement_text_lands_where_git_ignores_it(tmp_path, monkeypatch):
     """`--dump-text` writes real names and amounts to disk.
 
     `.gitignore` ignores `*.pdf.txt`. Written as `{stem}.txt` the file matched
@@ -213,10 +251,20 @@ def test_dumped_statement_text_lands_where_git_ignores_it():
     ignore_rules = Path(".gitignore").read_text(encoding="utf-8").split()
     assert "*.pdf.txt" in ignore_rules, "the rule this naming depends on"
 
-    source = inspect.getsource(cli._dump_text)
-    written = re.search(r'written = target / f"([^"]+)"', source)
-    assert written, "the dump filename moved; check it still matches *.pdf.txt"
-    assert written.group(1) == "{path.name}.txt"
+    from reconbot.sources import pdfs
+
+    monkeypatch.setattr(pdfs, "read_any", lambda path, *a, **k: "statement text")
+    statement = tmp_path / "statement_nov.pdf"
+    statement.write_bytes(b"%PDF-1.4")
+    target = tmp_path / "dumped"
+
+    cli._dump_text([statement], target)
+
+    # The name, not the stem: `statement_nov.txt` matched no ignore rule.
+    assert (target / "statement_nov.pdf.txt").read_text(encoding="utf-8") == (
+        "statement text"
+    )
+    assert not (target / "statement_nov.txt").exists()
 
 
 def test_a_csv_beside_the_pdfs_is_read_as_a_statement(tmp_path, capsys):

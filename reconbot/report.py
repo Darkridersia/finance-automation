@@ -140,7 +140,7 @@ def _unparsed_warning(count: int) -> str:
     return (
         f'<p class="HIGH"><strong>{count} rows or files could not be read and are '
         f"not included in any total above.</strong> The figures on this page are "
-        f"incomplete until those rows are read.</p>"
+        f"incomplete until those are read.</p>"
     )
 
 
